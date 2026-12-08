@@ -14,9 +14,8 @@ import { Grid } from './grid.js';
 import { Runner, Joystick, loadRunnerModel } from './runner.js';
 import { me } from './net.js';
 import { FRIENDS } from './sim.js';
+import { $, qs, toast } from './dom.js';
 
-const $ = (id) => document.getElementById(id);
-const qs = new URLSearchParams(location.search);
 const grid = new Grid(EW, EH);
 /** Телефон и планшет: поле целиком, один палец рисует, два — камера, настройки в выезжающей панели. */
 const TOUCH = matchMedia('(pointer: coarse)').matches || qs.has('touch');
@@ -413,14 +412,6 @@ renderMine();
 setReadOnly();
 me();                                  // ник (src/nick.js) выдаётся при первом запуске — до того, как запомним исходный уровень, иначе он сочтётся правкой
 baseline = encode(current());          // исходный уровень запоминаем сразу: правка до загрузки персонажа тоже сохранится
-
-function toast(text, ms = 2200) {
-  const el = $('toast');
-  el.textContent = text;
-  el.classList.add('show');
-  clearTimeout(toast.t);
-  toast.t = setTimeout(() => el.classList.remove('show'), ms);
-}
 
 /* ── персонаж и ввод ── */
 let runner = null;

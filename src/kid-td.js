@@ -20,11 +20,12 @@ const PERK = { teya: ': дольше замедляет', niksha: ': шире б
 import { Net, me as myProfile } from './net.js';
 import { myLevels } from './custom.js';
 import { Runner, Joystick, loadRunnerModel, makeLabel, HEROES, ghostKit } from './runner.js';
+import { $, qs, failPage, toast as showToast } from './dom.js';
 
-const $ = (id) => document.getElementById(id);
 const rnd = (a, b) => a + Math.random() * (b - a);
-const qs = new URLSearchParams(location.search);
 const DEBUG = qs.has('debug');
+// На этом экране всплывашка висит чуть дольше — иначе общий помощник слово в слово.
+const toast = (text, ms = 2600) => showToast(text, ms);
 
 /* ─────────────────── модели ─────────────────── */
 
@@ -49,12 +50,6 @@ const ROOM = (qs.get('room') || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slic
 const profile = myProfile();
 let net = null, room = null, myId = 1, isHost = !ROOM;
 let level = null;
-
-function failPage(text) {
-  $('load-text').textContent = text;
-  $('loading').insertAdjacentHTML('beforeend', '<a class="huge ghost" href="index.html" style="margin-top:12px">🏠 Домой</a>');
-  throw new Error(text);
-}
 
 if (ROOM) {
   $('load-text').textContent = `Входим в командную игру ${ROOM}…`;
@@ -859,14 +854,6 @@ function say(text) {
     u.lang = 'ru-RU'; u.pitch = 1.3; u.rate = 1.05;
     synth.speak(u);
   } catch (e) { /* голос недоступен */ }
-}
-
-function toast(text, ms = 2600) {
-  const el = $('toast');
-  el.textContent = text;
-  el.classList.add('show');
-  clearTimeout(toast.t);
-  toast.t = setTimeout(() => el.classList.remove('show'), ms);
 }
 
 const escapeHtml = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));

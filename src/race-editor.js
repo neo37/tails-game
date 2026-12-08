@@ -10,16 +10,7 @@ import { apiBase } from './net.js';
 import { points, TASKS, MINUTES_PER_DAY, AD_PTS, ADS_PER_DAY } from './points.js';
 import { adButton, adsAvailable, adsLeftToday } from './ads.js';
 import { W, H, CELL, MAX_BLOCKS, BLOCKS, T, DIFFS, keyOf, xyzOf, inField, newDesign, encode, decode, analyze, autoComplete, autoFork, trackName, myRaces } from './race-design.js';
-
-const $ = (id) => document.getElementById(id);
-const qs = new URLSearchParams(location.search);
-function toast(text, ms = 2200) {
-  const el = $('toast');
-  el.textContent = text;
-  el.classList.add('show');
-  clearTimeout(toast.t);
-  toast.t = setTimeout(() => el.classList.remove('show'), ms);
-}
+import { $, qs, toast } from './dom.js';
 
 /* ── «Редактор с заданиями» (?quest=1): за задания, минуты стройки и ролики (в приложении) — ⭐ баллы на ачивки корабля. ── */
 const QUEST = qs.has('quest');
