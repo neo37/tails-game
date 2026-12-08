@@ -7,18 +7,10 @@ import { me, saveMe, SHIP_IDS } from './net.js';
 import { SHIPS, shipIcon, makeShip } from './ships.js';
 import { SHOP, SLOTS, points, itemById } from './points.js';
 import { adButton } from './ads.js';
+import { $, qs, toast } from './dom.js';
 
-const $ = (id) => document.getElementById(id);
-const qs = new URLSearchParams(location.search);
 const profile = me();
 const kit = { ...profile.kit };
-function toast(text, ms = 2200) {
-  const el = $('toast');
-  el.textContent = text;
-  el.classList.add('show');
-  clearTimeout(toast.t);
-  toast.t = setTimeout(() => el.classList.remove('show'), ms);
-}
 
 /* ── сцена: корабль крутится и покачивается ── */
 const canvas = $('scene');

@@ -18,24 +18,10 @@ import { buildCourse, decode as decodeTrack, W as FIELD, CELL as FIELD_CELL } fr
 import { makeShip, addFlames } from './ships.js';
 import { parseKit, kitString, itemById } from './shop.js';
 import { replays } from './replays.js';
+import { $, qs, failPage, toast } from './dom.js';
 
-const $ = (id) => document.getElementById(id);
-const qs = new URLSearchParams(location.search);
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const profile = myProfile();
-
-function failPage(text) {
-  $('load-text').textContent = text;
-  $('loading').insertAdjacentHTML('beforeend', '<a class="huge ghost" href="index.html" style="margin-top:12px">🏠 Домой</a>');
-  throw new Error(text);
-}
-function toast(text, ms = 2200) {
-  const el = $('toast');
-  el.textContent = text;
-  el.classList.add('show');
-  clearTimeout(toast.t);
-  toast.t = setTimeout(() => el.classList.remove('show'), ms);
-}
 
 /* ── повтор записанной гонки (src/replays.js): та же трасса, гонщики летят по записанным координатам ── */
 const replay = qs.get('replay') ? replays.get(qs.get('replay')) : null;
@@ -510,17 +496,7 @@ function remoteShot(m, from) {
 /* ── грязевая бомба: вокруг запустившего ярко-зелёная сфера, вокруг остальных — чёрная полупрозрачная ── */
 const bombGeo = new THREE.SphereGeometry(4.2, 22, 14);
 const bombFx = [];
-const relayBombs = [];
-function bomb(rider) {
-  if (replay || state !== 'go' || !rider || rider.p.bombUsed || rider.p.fin) return false;
-  rider.p.bombUsed = true;
-  const id = `${myId}.b${++shotSeq}`;
-  applyBomb(rider.id, id);
-  if (rider.isMe && net) {
-    if (isHost) relayBombs.push({ id, from: myId, at: performance.now() }); else net.send({ t: 'act', a: { k: 'bomb', id } });
-  }
-  return true;
-}
+const relayBombs = [];                   // ведущий пересылает чужие бомбы всем через снимок (приём от старых клиентов)
 /** Взрыв от гонщика from: замедляем тех, кем управляем сами (себя и ботов), сферы рисуем у всех. visual — только картинка (повтор). */
 function applyBomb(from, id, visual = false) {
   if (seenShots.has(id) && !visual) return;
@@ -1090,5 +1066,5 @@ if (replay) toast(`📼 Повтор: ${replay.name}`, 2500);
 else {
   toast(matchMedia('(pointer: coarse)').matches ? 'Лети пальцем слева, справа — тормоз. 🌬️ попутный ветер разгоняет, 🌀 встречный тормозит!' : 'WASD или стрелки — лететь, пробел — тормоз. 🌬️ попутный ветер разгоняет, 🌀 встречный тормозит!', 3500);
 }
-if (qs.has('debug')) window.__race = { riders, get mine() { return mine; }, get state() { return state; }, get track() { return routeOf(course, mine.p); }, course, finished, joy, camera, get raceT() { return raceT; }, get isHost() { return isHost; }, shots, shoot, bomb,
+if (qs.has('debug')) window.__race = { riders, get mine() { return mine; }, get state() { return state; }, get track() { return routeOf(course, mine.p); }, course, finished, joy, camera, get raceT() { return raceT; }, get isHost() { return isHost; }, shots, shoot,
   saveReplay, get recorder() { return recorder; }, get playT() { return playT; }, replay };
