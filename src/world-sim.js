@@ -8,7 +8,7 @@
  * Трассы стоят в мире по слотам из хеша своего кода (layout): каталог у всех один — и мир у всех один,
  * синхронизировать нечего. Влетел в воронку старта — дальше считает race-sim.js.
  */
-export const WORLD_R = 6200;              // радиус шара мира
+export const WORLD_R = 9300;              // радиус шара мира (край замкнут: перелетаешь на другую сторону)
 export const SHIP_R = 1.6;
 export const GATE_R = 26;                 // воронка старта шире трубы: малышу нужно попасть
 export const FLY = {
@@ -35,7 +35,7 @@ export function rot(v, k, th) {
 }
 
 /* ── расстановка трасс по миру ── */
-const GX = 13, GY = 5, STEP = 1100;       // решётка слотов 13 × 5 × 13, между центрами 1100 (≈ 9 с полёта)
+const GX = 17, GY = 7, STEP = 1100;       // решётка слотов 17 × 7 × 17, между центрами 1100 (≈ 9 с полёта)
 export const SPAWN_GAP = 360;             // ближе этого к спавну трассы не ставим: иначе влетишь в старт сразу
 /** Слоты внутри шара мира, по возрастанию удалённости от спавна: место для трассы есть всегда, пока их хватает. */
 export const SLOT_POS = (() => {
@@ -113,12 +113,12 @@ export function gateOf(pos, nose, r = GATE_R) {
 /* ── пилот ── */
 export function newPilot(pos = [0, 0, 0], nose = [0, 0, 1]) {
   const g = gateOf(pos, nose);
-  return { p: [...pos], nose: g.nose, right: g.right, up: g.up, vel: [0, 0, 0], v: 0, bank: 0, edge: 0 };
+  return { p: [...pos], nose: g.nose, right: g.right, up: g.up, vel: [0, 0, 0], v: 0, bank: 0 };
 }
 
 /**
  * Один шаг. input: { x, y, brake } в [-1, 1]: x — рысканье (вправо), y — тангаж (нос вверх).
- * Возвращает события: ['enter', id, { x, y, v }] | ['edge'].
+ * Возвращает события: ['enter', id, { x, y, v }] | ['wrap'] (перелетел край мира на другую сторону).
  */
 export function stepPilot(q, input, gates, dt) {
   const ev = [];
@@ -153,17 +153,18 @@ export function stepPilot(q, input, gates, dt) {
   const p0 = [...q.p];
   for (let i = 0; i < 3; i++) q.p[i] += q.vel[i] * dt;
 
-  // край мира: дальше не пускает, скорость гасится
+  // край мира замкнут: вылетел за шар — появляешься с противоположной стороны (точка −p), скорость та же,
+  // и она уже смотрит внутрь. Отрезок p0→p рвём, чтобы влёт в воронку не считался через весь мир.
   const r = len(q.p);
-  q.edge = Math.max(0, q.edge - dt);
+  let wrapped = false;
   if (r > WORLD_R) {
-    const n = [q.p[0] / r, q.p[1] / r, q.p[2] / r], out = dot(q.vel, n);
-    for (let i = 0; i < 3; i++) { q.p[i] = n[i] * WORLD_R; if (out > 0) q.vel[i] -= n[i] * out; }
-    q.v *= 0.7;
-    if (q.edge <= 0) { ev.push(['edge']); q.edge = 1.2; }
+    const k = (WORLD_R - 1) / r;
+    for (let i = 0; i < 3; i++) q.p[i] = -q.p[i] * k;
+    ev.push(['wrap']);
+    wrapped = true;
   }
 
-  const hit = crossed(p0, q.p, q.vel, gates);
+  const hit = !wrapped && crossed(p0, q.p, q.vel, gates);
   if (hit) ev.push(['enter', hit.id, hit]);
   return ev;
 }
@@ -197,4 +198,58 @@ export function nearest(q, gates) {
     if (!best || dist < best.dist) best = { id, gate: g, dist, ahead: dot(d, q.nose) };
   }
   return best;
+}
+
+/* ── телепорты ──
+   Порталы — бесплатные: влетел в портал, выбрал на карте любую трассу, и тебя переносит к её старту.
+   Стоят между слотами трасс (решётка слотов, сдвинутая на полшага), поэтому никогда не встают в чью-то воронку.
+   Места — из постоянного зерна, а не из каталога: у всех одни и те же порталы, сколько бы трасс ни добавилось.
+   Платный телепорт — с большой карты к выбранной трассе, цена от расстояния (teleportPrice).
+   Баланс — tools/teleport-balance.mjs (вывод в docs/teleport-balance.txt). */
+export const PORTALS = 24;                 // ≈ 25 с до ближайшего портала в среднем, втрое быстрее полёта к случайной трассе (баланс)
+export const PORTAL_R = 45;                // шар срабатывания: в портал попадаешь с любой стороны
+export const TP_BACK = 240;                // телепорт ставит корабль на столько единиц перед горловиной, носом в неё
+export const TP_STEP = 3000, TP_MIN = 2, TP_MAX = 6;   // 1 ⭐ за каждые 3000 ед. пути, от 2 до 6 ⭐
+export const PORTAL_POS = (() => {
+  const cand = [];
+  for (let n = 0; n < GX * GY * GX; n++) {
+    const i = n % GX, j = Math.floor(n / (GX * GX)) % GY, k = Math.floor(n / GX) % GX;
+    const p = [(i - GX / 2) * STEP, (j - GY / 2 + 0.5) * STEP * 1.2 + STEP * 0.6, (k - GX / 2) * STEP];
+    const d = len(p);
+    if (d > WORLD_R - 600 || d < 900) continue;
+    cand.push([hash32(`portal:${n}`), p]);
+  }
+  // жадно: из кандидатов в порядке хеша берём только те, что далеко от уже выбранных, — порталы расходятся по всему миру
+  cand.sort((a, b) => a[0] - b[0]);
+  const out = [];
+  for (const gap of [3600, 3000, 2400, 1800, 0]) {
+    for (const [, p] of cand) {
+      if (out.length >= PORTALS) break;
+      if (out.every((q) => len([q[0] - p[0], q[1] - p[1], q[2] - p[2]]) >= gap) && !out.includes(p)) out.push(p);
+    }
+    if (out.length >= PORTALS) break;
+  }
+  return out;
+})();
+/** Цена платного телепорта на расстояние dist, ⭐. */
+export const teleportPrice = (dist) => Math.max(TP_MIN, Math.min(TP_MAX, Math.ceil(dist / TP_STEP)));
+/** Портал, в шар которого влетел корабль на отрезке p0→p1, или -1. */
+export function portalHit(p0, p1) {
+  const d = [p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]], l2 = dot(d, d) || 1;
+  for (let i = 0; i < PORTAL_POS.length; i++) {
+    const c = PORTAL_POS[i], w = [c[0] - p0[0], c[1] - p0[1], c[2] - p0[2]];
+    const t = Math.max(0, Math.min(1, dot(w, d) / l2));
+    const q = [p0[0] + d[0] * t - c[0], p0[1] + d[1] * t - c[1], p0[2] + d[2] * t - c[2]];
+    if (len(q) < PORTAL_R) return i;
+  }
+  return -1;
+}
+/** Перенести пилота к старту трассы: TP_BACK перед горловиной, нос в неё, половина скорости. */
+export function teleport(q, gate) {
+  const p = [gate.pos[0] - gate.nose[0] * TP_BACK, gate.pos[1] - gate.nose[1] * TP_BACK, gate.pos[2] - gate.nose[2] * TP_BACK];
+  const g = gateOf(p, gate.nose);
+  q.p = p; q.nose = g.nose; q.right = g.right; q.up = g.up; q.bank = 0;
+  q.v = Math.max(q.v, FLY.vmax * 0.5);
+  q.vel = [q.nose[0] * q.v, q.nose[1] * q.v, q.nose[2] * q.v];
+  return q;
 }

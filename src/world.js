@@ -10,7 +10,8 @@ import { me as myProfile, apiBase } from './net.js';
 import { makeShip, addFlames } from './ships.js';
 import { decode, trackName, DIFFS, EXAMPLES, encode, myRaces } from './race-design.js';
 import { TUBE_R } from './race-sim.js';
-import { FLY, WORLD_R, GATE_R, layout, newPilot, stepPilot, nearest, len, dot, norm, cross } from './world-sim.js';
+import { FLY, WORLD_R, GATE_R, layout, newPilot, stepPilot, nearest, len, dot, norm, cross, PORTAL_POS, PORTAL_R, portalHit, teleport, teleportPrice } from './world-sim.js';
+import { points } from './points.js';
 
 const $ = (id) => document.getElementById(id);
 const qs = new URLSearchParams(location.search);
@@ -110,7 +111,7 @@ const blobTex = (() => {
   }
 }
 
-/* край мира: сетка-сфера зажигается, только когда до края близко — иначе она висит поперёк всего неба */
+/* край мира замкнут (перелетаешь на другую сторону); сетка-сфера проступает у края, чтобы переход не был внезапным */
 const edgeNet = new THREE.Mesh(
   new THREE.SphereGeometry(WORLD_R, 36, 24),
   new THREE.MeshBasicMaterial({ color: 0x3a6cff, wireframe: true, transparent: true, opacity: 0, depthWrite: false }),
@@ -154,6 +155,23 @@ for (const [code, g] of gates) {
   scene.add(node);
   gateNodes.push({ code, node, gate: g, ring: node.children[0] });
 }
+/* ── порталы: бесплатный телепорт к любой трассе. Два кольца крест-накрест — видно с любой стороны ── */
+const portalMat = new THREE.MeshStandardMaterial({ color: 0xb36bff, emissive: 0xb36bff, emissiveIntensity: 1.2, roughness: 0.3 });
+const portalCore = new THREE.MeshBasicMaterial({ color: 0xd9b8ff, transparent: true, opacity: 0.18, depthWrite: false, side: THREE.DoubleSide });
+const portalGlow = new THREE.SpriteMaterial({ map: blobTex, color: 0xb36bff, transparent: true, opacity: 0.9, depthWrite: false, blending: THREE.AdditiveBlending });
+const portalRingGeo = new THREE.TorusGeometry(PORTAL_R, 2.4, 8, 48);
+const portalNodes = PORTAL_POS.map((p) => {
+  const node = new THREE.Group();
+  node.position.set(...p);
+  const a = new THREE.Mesh(portalRingGeo, portalMat), b = new THREE.Mesh(portalRingGeo, portalMat);
+  b.rotation.y = Math.PI / 2;
+  node.add(a, b, new THREE.Mesh(new THREE.SphereGeometry(PORTAL_R * 0.8, 20, 14), portalCore));
+  const glow = new THREE.Sprite(portalGlow);
+  glow.scale.setScalar(260);
+  node.add(glow);
+  scene.add(node);
+  return node;
+});
 $('load-bar').style.width = '75%';
 
 /* ── свой корабль ── */
@@ -200,7 +218,13 @@ function enterTrack(code) {
 
 /* ── цель: ближайшая трасса или выбранная на большой карте ── */
 let target = null;                                   // код трассы, выбранной на карте; null — ведём к ближайшей
+const isPortal = (id) => typeof id === 'string' && id.startsWith('portal:');
+const portalOf = (id) => ({ pos: PORTAL_POS[Number(id.slice(7))] });
 function aim() {
+  if (isPortal(target)) {
+    const g = portalOf(target), d = [g.pos[0] - pilot.p[0], g.pos[1] - pilot.p[1], g.pos[2] - pilot.p[2]];
+    return { id: target, gate: g, dist: len(d), ahead: dot(d, pilot.nose), picked: true };
+  }
   if (target && gates.has(target)) {
     const g = gates.get(target), d = [g.pos[0] - pilot.p[0], g.pos[1] - pilot.p[1], g.pos[2] - pilot.p[2]];
     return { id: target, gate: g, dist: len(d), ahead: dot(d, pilot.nose), picked: true };
@@ -222,9 +246,14 @@ function hud(dt) {
   if (!n) { card.hidden = true; chip.hidden = true; return; }
   const t = byCode.get(n.id);
   card.hidden = false;
-  $('near-name').textContent = t ? `${n.picked ? '🎯 ' : t.mine ? '🛠 ' : ''}${t.name}` : 'Трасса';
-  const df = t && DIFFS[t.diff];
-  $('near-sub').textContent = `${df ? df.name : ''} · ${Math.round(n.dist)} ед.`;
+  if (isPortal(n.id)) {
+    $('near-name').textContent = '🎯 🌀 Портал';
+    $('near-sub').textContent = `бесплатный телепорт · ${Math.round(n.dist)} ед.`;
+  } else {
+    $('near-name').textContent = t ? `${n.picked ? '🎯 ' : t.mine ? '🛠 ' : ''}${t.name}` : 'Трасса';
+    const df = t && DIFFS[t.diff];
+    $('near-sub').textContent = `${df ? df.name : ''} · ${Math.round(n.dist)} ед.`;
+  }
   // стрелка ➤ смотрит вправо; поворачиваем её туда, куда довернуть, чтобы трасса оказалась перед носом
   const d = [n.gate.pos[0] - pilot.p[0], n.gate.pos[1] - pilot.p[1], n.gate.pos[2] - pilot.p[2]];
   const sx = dot(d, screenRight()), sy = -dot(d, pilot.up);
@@ -270,6 +299,13 @@ function shipGlyph(ctx, x, y, ang, s) {
   ctx.restore();
 }
 
+function portalGlyph(ctx, x, y, r, picked) {
+  ctx.strokeStyle = '#c28bff'; ctx.lineWidth = Math.max(2, r * 0.45);
+  ctx.beginPath(); ctx.arc(x, y, r, 0, 6.2832); ctx.stroke();
+  ctx.fillStyle = '#e6d2ff'; ctx.beginPath(); ctx.arc(x, y, r * 0.35, 0, 6.2832); ctx.fill();
+  if (picked) { ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(x, y, r + 5, 0, 6.2832); ctx.stroke(); }
+}
+
 function drawMini() {
   const { w, k } = fitCanvas(mini), R = w / 2, ctx = miniCtx;
   ctx.setTransform(k, 0, 0, k, 0, 0);
@@ -302,6 +338,13 @@ function drawMini() {
     if (isT) { ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(x, y, 8, 0, 6.2832); ctx.stroke(); }
     heightMark(ctx, x, y, g.pos[1] - pilot.p[1], 2.4);
   }
+  PORTAL_POS.forEach((p, i) => {
+    let [x, y] = toS(p[0], p[2]);
+    const dx = x - R, dy = y - R, dd = Math.hypot(dx, dy), isT = target === `portal:${i}`;
+    if (dd > R - 6) { if (!isT) return; x = R + (dx / dd) * (R - 7); y = R + (dy / dd) * (R - 7); }
+    portalGlyph(ctx, x, y, isT ? 5.5 : 4.2, isT);
+    heightMark(ctx, x, y, p[1] - pilot.p[1], 2.4);
+  });
   ctx.restore();
   shipGlyph(ctx, R, R, 0, 8);
 }
@@ -324,7 +367,7 @@ function drawBig() {
     ctx.fillStyle = dotColor(t);
     ctx.beginPath(); ctx.arc(x, y, isT ? s * 1.4 : s, 0, 6.2832); ctx.fill();
     if (isT) { ctx.strokeStyle = '#fff'; ctx.lineWidth = 2.5; ctx.beginPath(); ctx.arc(x, y, s * 2.4, 0, 6.2832); ctx.stroke(); }
-    heightMark(ctx, x, y, g.pos[1] - pilot.p[1], s * 0.55);
+    heightMark(ctx, x, y, g.pos[1] - pilot.p[1], s * 0.9);
     if (isT || (t && t.mine)) {
       ctx.font = `800 ${Math.round(s * 2.2)}px system-ui, sans-serif`; ctx.textAlign = 'center';
       ctx.lineWidth = 3; ctx.strokeStyle = '#030617'; ctx.fillStyle = '#fff';
@@ -333,33 +376,90 @@ function drawBig() {
     }
     bigPts.push([x, y, gn.code]);
   }
+  PORTAL_POS.forEach((p, i) => {
+    const [x, y] = toS(p[0], p[2]), id = `portal:${i}`;
+    portalGlyph(ctx, x, y, s * 1.25, target === id);
+    heightMark(ctx, x, y, p[1] - pilot.p[1], s * 0.9);
+    bigPts.push([x, y, id]);
+  });
   // свой корабль и линия к цели
   const [px, py] = toS(pilot.p[0], pilot.p[2]);
-  if (target && gates.has(target)) {
-    const g = gates.get(target), [tx, ty] = toS(g.pos[0], g.pos[2]);
+  const tg = isPortal(target) ? portalOf(target) : target && gates.get(target);
+  if (tg) {
+    const g = tg, [tx, ty] = toS(g.pos[0], g.pos[2]);
     ctx.setLineDash([6, 6]); ctx.strokeStyle = '#ffffffaa'; ctx.lineWidth = 2;
     ctx.beginPath(); ctx.moveTo(px, py); ctx.lineTo(tx, ty); ctx.stroke(); ctx.setLineDash([]);
   }
   shipGlyph(ctx, px, py, Math.atan2(-pilot.nose[0], pilot.nose[2]), Math.max(10, s * 2));
 }
 
-function openMap() {
-  mapOpen = true; big.hidden = false;
+/* Карта открывается в двух видах: обычная (выбрать цель, за ⭐ телепортироваться к трассе)
+   и портальная (влетел в портал — любую трассу выбираешь бесплатно). */
+let mapMode = 'view', portalCool = 0;
+const tpBtn = $('bm-tp');
+function mapUi() {
+  const free = mapMode === 'portal';
+  $('bm-title').textContent = free ? '🌀 Портал' : '🗺 Карта космоса';
+  $('bm-hint').textContent = free ? 'Нажми на любую трассу — перенесу бесплатно!' : `Нажми на трассу — стрелка поведёт к ней. У тебя ${points.balance()} ⭐`;
+  const g = !free && target && !isPortal(target) && gates.get(target);
+  tpBtn.hidden = !g;
+  if (g) {
+    const price = teleportPrice(len([g.pos[0] - pilot.p[0], g.pos[1] - pilot.p[1], g.pos[2] - pilot.p[2]]));
+    tpBtn.textContent = `⚡ Телепорт — ${price} ⭐`;
+    tpBtn.dataset.price = String(price);
+    tpBtn.classList.toggle('poor', points.balance() < price);
+  }
+}
+function openMap(mode = 'view') {
+  mapMode = mode; mapOpen = true; big.hidden = false;
+  big.classList.toggle('portal', mode === 'portal');
   readInput(); keys.clear();
-  drawBig();
+  mapUi(); drawBig();
 }
 function closeMap() { mapOpen = false; big.hidden = true; last = performance.now(); }
+function jumpTo(code) {
+  const g = gates.get(code), t = byCode.get(code);
+  if (!g) return;
+  teleport(pilot, g);
+  portalCool = 1.5;
+  target = null; hudAt = 1;
+  closeMap();
+  flash();
+  toast(`⚡ Ты у старта «${t ? t.name : 'трассы'}» — лети прямо в кольцо!`, 2600);
+}
+/* вспышка телепорта на весь экран */
+function flash() {
+  const f = $('tp-flash');
+  f.classList.remove('go'); void f.offsetWidth; f.classList.add('go');
+}
 mini.addEventListener('click', (e) => { e.stopPropagation(); openMap(); });
 $('bm-close').addEventListener('click', closeMap);
+tpBtn.addEventListener('click', () => {
+  const price = Number(tpBtn.dataset.price) || 0;
+  if (!points.spend(price)) {
+    toast(`Не хватает ⭐: нужно ${price}, у тебя ${points.balance()}. Лети к порталу 🌀 — там бесплатно`, 3200);
+    return;
+  }
+  jumpTo(target);
+});
 bigCv.addEventListener('click', (e) => {
   const r = bigCv.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
   let best = null, bd = 30;
   for (const [px, py, code] of bigPts) { const d = Math.hypot(px - x, py - y); if (d < bd) { bd = d; best = code; } }
   if (!best) return;
+  if (mapMode === 'portal') {
+    if (isPortal(best)) { toast('Выбери трассу — портал перенесёт к её старту'); return; }
+    jumpTo(best);
+    return;
+  }
   if (best === target) { target = null; toast('Стрелка снова ведёт к ближайшей трассе'); }
-  else { target = best; const t = byCode.get(best); toast(`🎯 Летим к трассе «${t ? t.name : ''}»`); }
+  else {
+    target = best;
+    const t = byCode.get(best);
+    toast(isPortal(best) ? '🎯 Летим к порталу — там телепорт бесплатный' : `🎯 Летим к трассе «${t ? t.name : ''}»`);
+  }
   hudAt = 1;
-  drawBig();
+  mapUi(); drawBig();
 });
 addEventListener('keydown', (e) => {
   if (e.code === 'KeyM') { mapOpen ? closeMap() : openMap(); }
@@ -376,9 +476,18 @@ function frame(now) {
   t0 += dt;
 
   if (mapOpen) { requestAnimationFrame(frame); return; }   // карта на весь экран — полёт на паузе
+  const p0 = [...pilot.p];
+  portalCool = Math.max(0, portalCool - dt);
   for (const [e, id] of stepPilot(pilot, readInput(), gates, dt)) {
     if (e === 'enter') enterTrack(id);
-    else if (e === 'edge') toast('Дальше космос кончился — поворачивай!');
+    else if (e === 'wrap') { flash(); toast('🔄 Пролетел край — ты с другой стороны космоса!', 2400); }
+  }
+
+  if (!leaving && portalCool <= 0 && portalHit(p0, pilot.p) >= 0) {
+    portalCool = 3;                                    // закрыл карту, не выбрав, — успеваешь вылететь из портала
+    if (isPortal(target)) target = null;
+    flash();
+    openMap('portal');
   }
 
   // корабль: базис пилота, крен только для вида
@@ -404,6 +513,7 @@ function frame(now) {
 
   // кольца медленно крутятся, чтобы их было видно издалека
   for (const g of gateNodes) g.ring.rotation.z = t0 * 0.6;
+  for (const n of portalNodes) { n.rotation.y = t0 * 0.9; n.rotation.x = t0 * 0.4; }
 
   // сетка края: проступает в последних 1500 единицах
   const edge = Math.max(0, (len(pilot.p) - (WORLD_R - 1500)) / 1500);
@@ -429,7 +539,7 @@ addEventListener('resize', resize);
 resize();
 
 // ?debug — доступ к пилоту и трассам: так проверяют влёт, не подлетая к кольцу руками
-if (qs.has('debug')) window.__world = { pilot, gates, tracks, byCode, FLY, openMap, closeMap, get target() { return target; } };
+if (qs.has('debug')) window.__world = { pilot, gates, tracks, byCode, FLY, openMap, closeMap, jumpTo, PORTAL_POS, get target() { return target; } };
 
 $('load-bar').style.width = '100%';
 $('loading').classList.add('done');

@@ -4,7 +4,7 @@
  * влёт в воронку даёт корректное начальное состояние для гонки.
  *   node tools/world-test.mjs
  */
-import { FLY, WORLD_R, GATE_R, SHIP_R, SLOTS, SLOT_POS, SPAWN_GAP, WORLD_MAX, layout, gateOf, newPilot, stepPilot, nearest, crossed, len, dot, norm, cross } from '../src/world-sim.js';
+import { PORTALS, PORTAL_POS, PORTAL_R, TP_BACK, teleportPrice, portalHit, teleport, FLY, WORLD_R, GATE_R, SHIP_R, SLOTS, SLOT_POS, SPAWN_GAP, WORLD_MAX, layout, gateOf, newPilot, stepPilot, nearest, crossed, len, dot, norm, cross } from '../src/world-sim.js';
 import { TUBE_R, BODY_R, START_S } from '../src/race-sim.js';
 
 let fails = 0;
@@ -60,13 +60,23 @@ function fly(q, input, secs, gates = NO_GATES) {
   check(slip > 0.05, `скорость отстаёт от носа — проносит (${(slip * 57.3).toFixed(0)}°)`);
 }
 
-/* ── край мира ── */
+/* ── край мира замкнут ── */
 {
   const q = newPilot([0, 0, WORLD_R - 300]);
-  const ev = fly(q, { x: 0, y: 0 }, 30);
-  console.log(`\nкрай мира: |p| = ${len(q.p).toFixed(0)} при радиусе ${WORLD_R}`);
-  check(len(q.p) <= WORLD_R + 0.5, 'за шар мира не вылетает');
-  check(ev.some(([e]) => e === 'edge'), 'о край сообщает событием');
+  q.v = FLY.vmax; q.vel = [0, 0, FLY.vmax];
+  let ev = [], t = 0;
+  while (!ev.some(([e]) => e === 'wrap') && t < 10) { ev = ev.concat(stepPilot(q, { x: 0, y: 0 }, NO_GATES, DT)); t += DT; }
+  console.log(`\nкрай мира: перелёт через ${t.toFixed(2)} с, оказался в z = ${q.p[2].toFixed(0)}`);
+  check(ev.some(([e]) => e === 'wrap'), 'на краю — событие перелёта');
+  check(q.p[2] < -(WORLD_R - 200) && len(q.p) <= WORLD_R, 'появляется у противоположного края, внутри мира');
+  check(q.v > FLY.vmax * 0.95 && dot(q.vel, norm(q.p)) < 0, 'скорость сохраняется и смотрит внутрь');
+  fly(q, { x: 0, y: 0 }, 30);
+  check(len(q.p) <= WORLD_R, 'дальше летит через весь мир, не вываливаясь');
+  // через край прямо у воронки влёт не засчитывается: отрезок рвётся
+  const g = new Map([['far', { pos: [0, 0, -(WORLD_R - 2)], nose: [0, 0, 1], right: [1, 0, 0], up: [0, 1, 0], r: GATE_R }]]);
+  const w = newPilot([0, 0, WORLD_R - 1]);
+  w.v = FLY.vmax; w.vel = [0, 0, FLY.vmax];
+  check(!stepPilot(w, { x: 0, y: 0 }, g, DT).some(([e]) => e === 'enter'), 'перелёт через край не засчитывает влёт в воронку у другой стороны');
 }
 
 /* ── расстановка трасс ── */
@@ -160,6 +170,29 @@ function fly(q, input, secs, gates = NO_GATES) {
   check(!!n && n.dist > 0, `ближайшая трасса найдена (${n.id}, ${n.dist.toFixed(0)} ед.)`);
   const far = [...gates.values()].map((g) => len([g.pos[0] - q.p[0], g.pos[1] - q.p[1], g.pos[2] - q.p[2]]));
   check(Math.abs(n.dist - Math.min(...far)) < 1e-9, 'она действительно ближайшая');
+}
+
+
+/* ── телепорты ── */
+{
+  console.log('\nтелепорты:');
+  check(PORTAL_POS.length === PORTALS, `порталов ${PORTAL_POS.length} из ${PORTALS}`);
+  check(PORTAL_POS.every((p) => len(p) < WORLD_R - 500), 'все порталы внутри мира, не у самого края');
+  const minSlot = Math.min(...PORTAL_POS.flatMap((p) => SLOT_POS.map((s) => len([p[0] - s[0], p[1] - s[1], p[2] - s[2]]))));
+  check(minSlot > 400, `портал не встаёт в воронку трассы: до ближайшего слота ≥ ${minSlot.toFixed(0)} ед.`);
+  const minSpawn = Math.min(...PORTAL_POS.map(len));
+  check(minSpawn > 600, `у спавна портала нет: ближайший в ${minSpawn.toFixed(0)} ед.`);
+  check(teleportPrice(0) === 2 && teleportPrice(7000) === 3 && teleportPrice(99999) === 6, 'цена: от 2 до 6 ⭐, 1 ⭐ за 3000 ед.');
+  const c = PORTAL_POS[0];
+  check(portalHit([c[0] - 300, c[1], c[2]], [c[0] + 300, c[1], c[2]]) === 0, 'пролёт насквозь за один кадр ловится');
+  check(portalHit([c[0] - 300, c[1] + PORTAL_R + 5, c[2]], [c[0] + 300, c[1] + PORTAL_R + 5, c[2]]) === -1, 'мимо портала — не срабатывает');
+  const gates = layout(['tp-a', 'tp-b', 'tp-c']);
+  for (const [id, g] of gates) {
+    const q = teleport(newPilot([0, 0, 0], [1, 0, 0]), g);
+    const d = len([g.pos[0] - q.p[0], g.pos[1] - q.p[1], g.pos[2] - q.p[2]]);
+    const ev = fly(q, { x: 0, y: 0 }, 6, gates);
+    check(Math.abs(d - TP_BACK) < 1e-6 && ev.some(([e, gid]) => e === 'enter' && gid === id), `после телепорта к ${id} прямо — влетаешь в её старт`);
+  }
 }
 
 /* ── влёт переносится в гонку: START_S даёт запас до первой преграды ── */
