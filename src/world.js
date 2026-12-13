@@ -198,7 +198,19 @@ function enterTrack(code) {
   setTimeout(() => { location.href = `race.html?code=${encodeURIComponent(code)}&from=world`; }, 420);
 }
 
-/* ── подсказка о ближайшей трассе ── */
+/* ── цель: ближайшая трасса или выбранная на большой карте ── */
+let target = null;                                   // код трассы, выбранной на карте; null — ведём к ближайшей
+function aim() {
+  if (target && gates.has(target)) {
+    const g = gates.get(target), d = [g.pos[0] - pilot.p[0], g.pos[1] - pilot.p[1], g.pos[2] - pilot.p[2]];
+    return { id: target, gate: g, dist: len(d), ahead: dot(d, pilot.nose), picked: true };
+  }
+  return nearest(pilot, gates);
+}
+/* «право» пилота смотрит влево на экране (камера глядит вдоль носа), поэтому экранное право — нос × верх */
+const screenRight = () => cross(pilot.nose, pilot.up);
+
+/* ── подсказка о трассе-цели ── */
 const card = $('near-card'), arrow = $('near-arrow'), chip = $('enter-chip');
 let hudAt = 0;
 function hud(dt) {
@@ -206,21 +218,154 @@ function hud(dt) {
   $('speed-fill').style.width = `${Math.min(100, (pilot.v / FLY.vmax) * 100)}%`;
   if ((hudAt += dt) < 0.12) return;
   hudAt = 0;
-  const n = nearest(pilot, gates);
+  const n = aim();
   if (!n) { card.hidden = true; chip.hidden = true; return; }
   const t = byCode.get(n.id);
   card.hidden = false;
-  $('near-name').textContent = t ? `${t.mine ? '🛠 ' : ''}${t.name}` : 'Трасса';
+  $('near-name').textContent = t ? `${n.picked ? '🎯 ' : t.mine ? '🛠 ' : ''}${t.name}` : 'Трасса';
   const df = t && DIFFS[t.diff];
   $('near-sub').textContent = `${df ? df.name : ''} · ${Math.round(n.dist)} ед.`;
-  // стрелка в экранных осях корабля: куда довернуть, чтобы трасса оказалась перед носом
+  // стрелка ➤ смотрит вправо; поворачиваем её туда, куда довернуть, чтобы трасса оказалась перед носом
   const d = [n.gate.pos[0] - pilot.p[0], n.gate.pos[1] - pilot.p[1], n.gate.pos[2] - pilot.p[2]];
-  const ax = dot(d, pilot.right), ay = dot(d, pilot.up);
-  arrow.style.transform = `rotate(${(Math.atan2(ax, ay) * 180) / Math.PI}deg)`;
+  const sx = dot(d, screenRight()), sy = -dot(d, pilot.up);
+  arrow.style.transform = Math.hypot(sx, sy) < 1e-3 ? 'rotate(-90deg)' : `rotate(${(Math.atan2(sy, sx) * 180) / Math.PI}deg)`;
   // кольцо близко и впереди — зовём влетать
-  const toward = n.ahead > 0 && Math.abs(dot(norm(d), pilot.nose)) > 0.9;
-  chip.hidden = !(n.dist < 420 && toward);
+  const near = nearest(pilot, gates);
+  const nd = near && [near.gate.pos[0] - pilot.p[0], near.gate.pos[1] - pilot.p[1], near.gate.pos[2] - pilot.p[2]];
+  chip.hidden = !(near && near.dist < 420 && near.ahead > 0 && Math.abs(dot(norm(nd), pilot.nose)) > 0.9);
 }
+
+/* ── карта ──
+   Вид сверху (мировой «верх» — ось Y). Мини-карта крутится вместе с кораблём: нос всегда вверх, радиус MINI_R.
+   Большая карта — весь шар мира, север (+Z) вверх; нажатие на трассу делает её целью для стрелки. */
+const MINI_R = 1800;
+const DIFF_CSS = { easy: '#5cff7a', mid: '#ffd84d', hard: '#ff5c7a' };
+const MINE_CSS = '#9cf6ff';
+const dotColor = (t) => (t && t.mine ? MINE_CSS : DIFF_CSS[t && t.diff] || DIFF_CSS.easy);
+const mini = $('minimap'), miniCtx = mini.getContext('2d');
+const big = $('bigmap'), bigCv = $('bigmap-cv'), bigCtx = bigCv.getContext('2d');
+let mapOpen = false, bigPts = [];
+
+function fitCanvas(cv) {
+  const r = cv.getBoundingClientRect(), k = Math.min(devicePixelRatio || 1, 2);
+  const w = Math.round(r.width * k), h = Math.round(r.height * k);
+  if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; }
+  return { w: r.width, h: r.height, k };
+}
+/** Метка высоты: трасса заметно выше или ниже корабля. */
+function heightMark(ctx, x, y, dy, s) {
+  if (Math.abs(dy) < 300) return;
+  ctx.fillStyle = '#ffffffdd';
+  ctx.beginPath();
+  if (dy > 0) { ctx.moveTo(x, y - s * 2.6); ctx.lineTo(x - s, y - s * 1.5); ctx.lineTo(x + s, y - s * 1.5); }
+  else { ctx.moveTo(x, y + s * 2.6); ctx.lineTo(x - s, y + s * 1.5); ctx.lineTo(x + s, y + s * 1.5); }
+  ctx.fill();
+}
+function shipGlyph(ctx, x, y, ang, s) {
+  ctx.save();
+  ctx.translate(x, y); ctx.rotate(ang);
+  ctx.fillStyle = '#fff'; ctx.strokeStyle = '#06192b'; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.moveTo(0, -s); ctx.lineTo(s * 0.7, s * 0.8); ctx.lineTo(0, s * 0.4); ctx.lineTo(-s * 0.7, s * 0.8); ctx.closePath();
+  ctx.stroke(); ctx.fill();
+  ctx.restore();
+}
+
+function drawMini() {
+  const { w, k } = fitCanvas(mini), R = w / 2, ctx = miniCtx;
+  ctx.setTransform(k, 0, 0, k, 0, 0);
+  ctx.clearRect(0, 0, w, w);
+  ctx.save();
+  ctx.beginPath(); ctx.arc(R, R, R, 0, 6.2832); ctx.clip();
+  let fx = pilot.nose[0], fz = pilot.nose[2];
+  const fl = Math.hypot(fx, fz);
+  if (fl < 1e-3) { fx = drawMini.fx || 0; fz = drawMini.fz || 1; } else { fx /= fl; fz /= fl; drawMini.fx = fx; drawMini.fz = fz; }
+  const rx = -fz, rz = fx;                          // экранное право по горизонтали (нос × мировой верх)
+  const sc = (R - 6) / MINI_R;
+  const toS = (x, z) => [R + ((x - pilot.p[0]) * rx + (z - pilot.p[2]) * rz) * sc, R - ((x - pilot.p[0]) * fx + (z - pilot.p[2]) * fz) * sc];
+  // кольца дальности
+  ctx.strokeStyle = '#ffffff1c'; ctx.lineWidth = 1;
+  for (const f of [1 / 3, 2 / 3]) { ctx.beginPath(); ctx.arc(R, R, (R - 6) * f, 0, 6.2832); ctx.stroke(); }
+  // край мира на высоте корабля
+  const ey = WORLD_R * WORLD_R - pilot.p[1] * pilot.p[1];
+  if (ey > 0) {
+    const [cx, cy] = toS(0, 0);
+    ctx.strokeStyle = '#3a6cffaa'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(cx, cy, Math.sqrt(ey) * sc, 0, 6.2832); ctx.stroke();
+  }
+  for (const gn of gateNodes) {
+    const g = gn.gate, t = byCode.get(gn.code);
+    let [x, y] = toS(g.pos[0], g.pos[2]);
+    const dx = x - R, dy = y - R, dd = Math.hypot(dx, dy), isT = gn.code === target;
+    if (dd > R - 6) { if (!isT) continue; x = R + (dx / dd) * (R - 7); y = R + (dy / dd) * (R - 7); }
+    ctx.fillStyle = dotColor(t);
+    ctx.beginPath(); ctx.arc(x, y, isT ? 5 : 3.6, 0, 6.2832); ctx.fill();
+    if (isT) { ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(x, y, 8, 0, 6.2832); ctx.stroke(); }
+    heightMark(ctx, x, y, g.pos[1] - pilot.p[1], 2.4);
+  }
+  ctx.restore();
+  shipGlyph(ctx, R, R, 0, 8);
+}
+
+function drawBig() {
+  const { w, h, k } = fitCanvas(bigCv), ctx = bigCtx;
+  ctx.setTransform(k, 0, 0, k, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+  const top = 70, cx = w / 2, cy = top + (h - top) / 2, R = Math.max(40, Math.min(w / 2, (h - top) / 2) - 14);
+  const sc = R / WORLD_R;
+  const toS = (x, z) => [cx - x * sc, cy - z * sc];   // взгляд сверху: север (+Z) вверх, восток (−X) вправо
+  ctx.fillStyle = '#0a1840'; ctx.beginPath(); ctx.arc(cx, cy, R, 0, 6.2832); ctx.fill();
+  ctx.strokeStyle = '#3a6cff'; ctx.lineWidth = 2; ctx.stroke();
+  ctx.strokeStyle = '#ffffff14'; ctx.lineWidth = 1;
+  for (const f of [0.25, 0.5, 0.75]) { ctx.beginPath(); ctx.arc(cx, cy, R * f, 0, 6.2832); ctx.stroke(); }
+  bigPts = [];
+  const s = Math.max(4, Math.min(7, R / 60));
+  for (const gn of gateNodes) {
+    const g = gn.gate, t = byCode.get(gn.code), [x, y] = toS(g.pos[0], g.pos[2]), isT = gn.code === target;
+    ctx.fillStyle = dotColor(t);
+    ctx.beginPath(); ctx.arc(x, y, isT ? s * 1.4 : s, 0, 6.2832); ctx.fill();
+    if (isT) { ctx.strokeStyle = '#fff'; ctx.lineWidth = 2.5; ctx.beginPath(); ctx.arc(x, y, s * 2.4, 0, 6.2832); ctx.stroke(); }
+    heightMark(ctx, x, y, g.pos[1] - pilot.p[1], s * 0.55);
+    if (isT || (t && t.mine)) {
+      ctx.font = `800 ${Math.round(s * 2.2)}px system-ui, sans-serif`; ctx.textAlign = 'center';
+      ctx.lineWidth = 3; ctx.strokeStyle = '#030617'; ctx.fillStyle = '#fff';
+      const label = t ? t.name : '';
+      ctx.strokeText(label, x, y - s * 3); ctx.fillText(label, x, y - s * 3);
+    }
+    bigPts.push([x, y, gn.code]);
+  }
+  // свой корабль и линия к цели
+  const [px, py] = toS(pilot.p[0], pilot.p[2]);
+  if (target && gates.has(target)) {
+    const g = gates.get(target), [tx, ty] = toS(g.pos[0], g.pos[2]);
+    ctx.setLineDash([6, 6]); ctx.strokeStyle = '#ffffffaa'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(px, py); ctx.lineTo(tx, ty); ctx.stroke(); ctx.setLineDash([]);
+  }
+  shipGlyph(ctx, px, py, Math.atan2(-pilot.nose[0], pilot.nose[2]), Math.max(10, s * 2));
+}
+
+function openMap() {
+  mapOpen = true; big.hidden = false;
+  readInput(); keys.clear();
+  drawBig();
+}
+function closeMap() { mapOpen = false; big.hidden = true; last = performance.now(); }
+mini.addEventListener('click', (e) => { e.stopPropagation(); openMap(); });
+$('bm-close').addEventListener('click', closeMap);
+bigCv.addEventListener('click', (e) => {
+  const r = bigCv.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
+  let best = null, bd = 30;
+  for (const [px, py, code] of bigPts) { const d = Math.hypot(px - x, py - y); if (d < bd) { bd = d; best = code; } }
+  if (!best) return;
+  if (best === target) { target = null; toast('Стрелка снова ведёт к ближайшей трассе'); }
+  else { target = best; const t = byCode.get(best); toast(`🎯 Летим к трассе «${t ? t.name : ''}»`); }
+  hudAt = 1;
+  drawBig();
+});
+addEventListener('keydown', (e) => {
+  if (e.code === 'KeyM') { mapOpen ? closeMap() : openMap(); }
+  else if (e.code === 'Escape' && mapOpen) closeMap();
+});
+addEventListener('resize', () => { if (mapOpen) drawBig(); });
 
 /* ── кадр ── */
 const _a = new THREE.Vector3(), _b = new THREE.Vector3(), _c = new THREE.Vector3(), _look = new THREE.Vector3();
@@ -230,6 +375,7 @@ function frame(now) {
   last = now;
   t0 += dt;
 
+  if (mapOpen) { requestAnimationFrame(frame); return; }   // карта на весь экран — полёт на паузе
   for (const [e, id] of stepPilot(pilot, readInput(), gates, dt)) {
     if (e === 'enter') enterTrack(id);
     else if (e === 'edge') toast('Дальше космос кончился — поворачивай!');
@@ -267,6 +413,7 @@ function frame(now) {
   const secs = Math.floor(t0);
   $('clock').textContent = `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`;
   hud(dt);
+  drawMini();
 
   renderer.render(scene, camera);
   requestAnimationFrame(frame);
@@ -282,7 +429,7 @@ addEventListener('resize', resize);
 resize();
 
 // ?debug — доступ к пилоту и трассам: так проверяют влёт, не подлетая к кольцу руками
-if (qs.has('debug')) window.__world = { pilot, gates, tracks, byCode, FLY };
+if (qs.has('debug')) window.__world = { pilot, gates, tracks, byCode, FLY, openMap, closeMap, get target() { return target; } };
 
 $('load-bar').style.width = '100%';
 $('loading').classList.add('done');
