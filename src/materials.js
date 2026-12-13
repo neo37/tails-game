@@ -115,6 +115,14 @@ export const materials = {
     store(s);
     return PORTAL_ENERGY;
   },
+  /** Добавить { iron, crystal, energy }: возврат за снятый блок, утащенное, отказ сервера. */
+  add(got) {
+    const s = load();
+    for (const [k, v] of Object.entries(got)) if (k in s && v > 0) s[k] += v;
+    store(s);
+  },
+  /** Хватает ли на { iron, … }. */
+  has(cost) { const s = load(); return Object.entries(cost).every(([k, v]) => (s[k] || 0) >= v); },
   /** Потратить { iron, crystal, energy }: false — не хватает. */
   spend(cost) {
     const s = load();

@@ -15,6 +15,7 @@ import { FLY, WORLD_R, GATE_R, layout, newPilot, stepPilot, nearest, len, dot, n
 import { points } from './points.js';
 import { materials, CLOUD_POS, CHUNK_LIST, CHUNKS, MAGNET_R, CLOUD_R, MATS } from './materials.js';
 import { audio } from './audio.js';
+import { CELL, REACH, TAKE_R, BLOCK_TYPES, MAX_BLOCKS, LOOT_PER_TRACK, cellOf, centerOf, keyOfCell, cellFromKey, lootPos, lootOf, lootKey } from './build.js';
 
 const $ = (id) => document.getElementById(id);
 const qs = new URLSearchParams(location.search);
@@ -388,6 +389,12 @@ async function joinSpace() {
     for (const id of [...peers.keys()]) dropPeer(id);
     for (const p of m.peers || []) addPeer(p);
     showPilots();
+    myTag = m.mine || '';
+    world.clear();
+    for (const [k, t, o] of m.blocks || []) if (cellFromKey(k) && BLOCK_TYPES[t]) world.set(k, { t, o });
+    lootGone.clear();
+    for (const k of m.loot || []) lootGone.add(k);
+    redrawBlocks(); redrawLoot();
     if (peers.size) setTimeout(() => toast(`👥 В космосе с тобой: ${[...peers.values()].map((q) => q.m.name).join(', ')}`, 3000), 1800);
   });
   net.on('space-full', (m) => {
@@ -398,14 +405,43 @@ async function joinSpace() {
   });
   net.on('space-peer', (m) => { if (m.p && m.p.id !== net?.id) { addPeer(m.p); toast(`👋 В космос влетел ${m.p.name}`, 2000); } });
   net.on('space-gone', (m) => dropPeer(m.id));
+  net.on('space-block', (m) => {
+    if (!cellFromKey(m.k) || !BLOCK_TYPES[m.ty]) return;
+    world.set(m.k, { t: m.ty, o: m.o });
+    redrawBlocks();
+    if (m.o === myTag) audio.sfx('build');
+  });
+  net.on('space-unblock', (m) => {
+    world.delete(m.k);
+    redrawBlocks();
+    const bt = BLOCK_TYPES[m.ty];
+    if (!bt) return;
+    if (m.byTag === myTag) {
+      materials.add(bt.cost); showMats(true);
+      toast(m.o === myTag ? `⛏ Снял блок: ${fmtCost(bt.cost)} вернулись` : `🦝 Утащил чужой блок! +${fmtCost(bt.cost)}`, 2000);
+      audio.sfx('pop');
+    } else if (m.o === myTag) toast(`😱 ${m.byName} утащил твой блок «${bt.name}»!`, 3000);
+  });
+  net.on('space-looted', (m) => {
+    lootGone.add(m.key);
+    redrawLoot();
+    if (m.byTag === myTag) {
+      const got = lootReward(m.key);
+      if (got) { materials.add(got); showMats(true); toast(`🏴‍☠️ Утащил трофей у трассы! +${fmtCost(got)}`, 2400); audio.sfx('pop'); }
+    }
+  });
+  net.on('space-no', (m) => {
+    if (m.k === 'put' && BLOCK_TYPES[m.ty]) { materials.add(BLOCK_TYPES[m.ty].cost); showMats(false); }
+    toast(`🚫 ${m.why || 'Не получилось'}`, 1800);
+  });
   net.on('space-pos', (m) => {
     const q = peers.get(m.id);
     if (!q) return;
     q.p = m.p; q.n = m.n; q.u = m.u; q.v = m.v; q.at = performance.now();
   });
-  net.on('welcome', () => net && net.send({ t: 'space-in' }));     // после переподключения — снова в космос
+  net.on('welcome', () => net && net.send({ t: 'space-in', bid: builderId() }));     // после переподключения — снова в космос
   net.on('down', () => { spaceState = 'solo'; for (const id of [...peers.keys()]) dropPeer(id); showPilots(); });
-  net.send({ t: 'space-in' });
+  net.send({ t: 'space-in', bid: builderId() });
 }
 /** Чужие корабли: от последней позиции летим вперёд по носу (между пакетами ~125 мс) и плавно догоняем. */
 function stepPeers(dt) {
@@ -433,6 +469,142 @@ function stepPeers(dt) {
 }
 addEventListener('pagehide', () => { if (net) { net.send({ t: 'space-out' }); net.close(); } });
 
+/* ── стройка в космосе (src/build.js, server/space.js): блоки на сетке перед носом, свои снимаешь, чужие утаскиваешь ── */
+function builderId() {
+  try {
+    let b = localStorage.getItem('tg.builder');
+    if (!b) { b = (crypto.randomUUID ? crypto.randomUUID() : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`); localStorage.setItem('tg.builder', b); }
+    return b;
+  } catch (e) { return ''; }
+}
+const MAT_ICON = Object.fromEntries(MATS.map((x) => [x.id, x.icon]));
+const fmtCost = (c) => Object.entries(c).map(([k, v]) => `${MAT_ICON[k]}${v}`).join(' ');
+let myTag = '';
+const world = new Map();                               // 'i,j,k' → { t, o }
+const lootGone = new Set();                            // lootKey утащенных трофеев
+const blockGeo = new THREE.BoxGeometry(CELL * 0.96, CELL * 0.96, CELL * 0.96);
+const blockMat = BLOCK_TYPES.map((b) => b.id === 'glass'
+  ? new THREE.MeshStandardMaterial({ color: b.color, transparent: true, opacity: 0.45, roughness: 0.1, metalness: 0.1, emissive: 0x1a4a5a })
+  : new THREE.MeshStandardMaterial({ color: b.color, roughness: b.id === 'iron' ? 0.5 : 0.25, metalness: b.id === 'iron' ? 0.7 : 0.1,
+    emissive: b.id === 'iron' ? 0x3a4458 : b.color, emissiveIntensity: b.id === 'beacon' ? 1.1 : b.id === 'crystal' ? 0.7 : b.id === 'iron' ? 1 : 0.4 }));
+const blockMesh = BLOCK_TYPES.map((_, t) => {
+  const m = new THREE.InstancedMesh(blockGeo, blockMat[t], MAX_BLOCKS);
+  m.count = 0; m.frustumCulled = false;
+  scene.add(m);
+  return m;
+});
+const _bo = new THREE.Object3D();
+function redrawBlocks() {
+  const n = BLOCK_TYPES.map(() => 0);
+  for (const [k, b] of world) {
+    const c = cellFromKey(k);
+    _bo.position.set(...centerOf(c)); _bo.rotation.set(0, 0, 0); _bo.scale.setScalar(1); _bo.updateMatrix();
+    blockMesh[b.t].setMatrixAt(n[b.t]++, _bo.matrix);
+  }
+  blockMesh.forEach((m, t) => { m.count = n[t]; m.instanceMatrix.needsUpdate = true; });
+}
+/* трофеи у трасс: маленькие блоки кольцом вокруг воронки */
+const lootGeo = new THREE.BoxGeometry(12, 12, 12);
+const lootMesh = BLOCK_TYPES.map((_, t) => {
+  const m = new THREE.InstancedMesh(lootGeo, blockMat[t], gateNodes.length * LOOT_PER_TRACK + 1);
+  m.count = 0; m.frustumCulled = false;
+  scene.add(m);
+  return m;
+});
+const lootList = [];                                    // { code, i, key, pos, t }
+for (const gn of gateNodes) for (let i = 0; i < LOOT_PER_TRACK; i++) {
+  const l = lootOf(gn.code, i);
+  lootList.push({ code: gn.code, i, key: lootKey(gn.code, i), pos: lootPos(gn.gate, gn.code, i), t: BLOCK_TYPES.findIndex((b) => b.id === l.type) });
+}
+function redrawLoot() {
+  const n = BLOCK_TYPES.map(() => 0);
+  for (const l of lootList) {
+    if (lootGone.has(l.key)) continue;
+    _bo.position.set(...l.pos); _bo.rotation.set(0.4, 0.7, 0); _bo.scale.setScalar(1); _bo.updateMatrix();
+    lootMesh[l.t].setMatrixAt(n[l.t]++, _bo.matrix);
+  }
+  lootMesh.forEach((m, t) => { m.count = n[t]; m.instanceMatrix.needsUpdate = true; });
+}
+redrawLoot();
+/** Трофей приносит половину цены своего блока (не меньше 1). */
+function lootReward(key) {
+  const l = lootList.find((x) => x.key === key);
+  if (!l) return null;
+  const out = {};
+  for (const [k, v] of Object.entries(BLOCK_TYPES[l.t].cost)) out[k] = Math.max(1, Math.round(v / 2));
+  return out;
+}
+
+/* режим стройки */
+let building = false, buildType = 0;
+const ghost = new THREE.Mesh(new THREE.BoxGeometry(CELL, CELL, CELL), new THREE.MeshBasicMaterial({ color: 0x8ff09a, wireframe: true, transparent: true, opacity: 0.8 }));
+const takeBox = new THREE.Mesh(new THREE.BoxGeometry(CELL * 1.1, CELL * 1.1, CELL * 1.1), new THREE.MeshBasicMaterial({ color: 0xff5c3c, wireframe: true }));
+ghost.visible = takeBox.visible = false;
+scene.add(ghost, takeBox);
+let aimCell = null, aimTake = null;                    // куда ставим; что заберём: { kind: 'block'|'loot', k|l }
+function aimPoint() { return [0, 1, 2].map((k) => pilot.p[k] + pilot.nose[k] * REACH); }
+function updateAim() {
+  if (!building) { ghost.visible = takeBox.visible = false; return; }
+  const a = aimPoint();
+  aimCell = cellOf(a);
+  ghost.position.set(...centerOf(aimCell));
+  ghost.visible = !world.has(keyOfCell(aimCell));
+  // ближайший к прицелу блок или трофей
+  aimTake = null;
+  let best = TAKE_R;
+  const near = (p) => len([p[0] - a[0], p[1] - a[1], p[2] - a[2]]);
+  for (let di = -2; di <= 2; di++) for (let dj = -2; dj <= 2; dj++) for (let dk = -2; dk <= 2; dk++) {
+    const c = [aimCell[0] + di, aimCell[1] + dj, aimCell[2] + dk], k = keyOfCell(c);
+    if (!world.has(k)) continue;
+    const d = near(centerOf(c));
+    if (d < best) { best = d; aimTake = { kind: 'block', k, pos: centerOf(c) }; }
+  }
+  for (const l of lootList) {
+    if (lootGone.has(l.key)) continue;
+    const d = near(l.pos);
+    if (d < best) { best = d; aimTake = { kind: 'loot', l, pos: l.pos }; }
+  }
+  takeBox.visible = !!aimTake;
+  if (aimTake) takeBox.position.set(...aimTake.pos);
+  $('bb-take').disabled = !aimTake;
+}
+function buildBar() {
+  $('bb-types').innerHTML = BLOCK_TYPES.map((b, t) => `<button type="button" data-t="${t}" class="${t === buildType ? 'on' : ''}${materials.has(b.cost) ? '' : ' poor'}"><b>${b.icon}</b>${b.name}<small>${fmtCost(b.cost)}</small></button>`).join('');
+}
+function setBuilding(on) {
+  if (on && spaceState !== 'in') { toast('Строить можно в общем космосе — сейчас нет связи с сервером', 2600); return; }
+  building = on;
+  document.body.classList.toggle('building', on);
+  $('build-bar').hidden = !on;
+  if (on) { buildBar(); toast('🧱 Стройка: рули носом — ставь блоки перед собой. Чужие блоки и трофеи у трасс можно утащить!', 3600); }
+  updateAim();
+}
+function putBlock() {
+  if (!building || !aimCell || !net) return;
+  const k = keyOfCell(aimCell), b = BLOCK_TYPES[buildType];
+  if (world.has(k)) { toast('Тут уже стоит блок', 1200); return; }
+  if (!materials.spend(b.cost)) { toast(`Не хватает: нужно ${fmtCost(b.cost)}. Собирай хлам в облаках и побеждай в гонках`, 2600); return; }
+  showMats(false); buildBar();
+  net.send({ t: 'space-put', c: aimCell, ty: buildType });
+}
+function takeBlock() {
+  if (!building || !aimTake || !net) return;
+  if (aimTake.kind === 'block') net.send({ t: 'space-take', k: aimTake.k });
+  else net.send({ t: 'space-loot', code: aimTake.l.code, i: aimTake.l.i });
+}
+$('btn-build').addEventListener('click', () => setBuilding(!building));
+$('bb-close').addEventListener('click', () => setBuilding(false));
+$('bb-put').addEventListener('click', putBlock);
+$('bb-take').addEventListener('click', takeBlock);
+$('bb-types').addEventListener('click', (e) => { const b = e.target.closest('button[data-t]'); if (b) { buildType = Number(b.dataset.t); buildBar(); } });
+addEventListener('keydown', (e) => {
+  if (mapOpen) return;
+  if (e.code === 'KeyB') setBuilding(!building);
+  else if (building && (e.code === 'Enter' || e.code === 'KeyF')) putBlock();
+  else if (building && e.code === 'KeyX') takeBlock();
+  else if (building && /^Digit[1-4]$/.test(e.code)) { buildType = Number(e.code.slice(5)) - 1; buildBar(); }
+});
+
 /* ── ввод ── */
 const keys = new Set();
 addEventListener('keydown', (e) => { keys.add(e.code); if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)) e.preventDefault(); });
@@ -452,7 +624,7 @@ function readInput() {
   if (keys.has('ArrowDown') || keys.has('KeyS')) y -= 1;
   if (joy.active) { x = joy.x; y = joy.y; }
   input.x = x; input.y = y;
-  input.brake = brakeTouch || keys.has('Space') || keys.has('ShiftLeft');
+  input.brake = brakeTouch || keys.has('Space') || keys.has('ShiftLeft') || building;   // в стройке корабль ползёт — удобно целиться
   return input;
 }
 
@@ -773,6 +945,7 @@ function frame(now) {
   collect(dt);
   for (const c of crew) stepCrew(c, dt);
   stepPeers(dt);
+  updateAim();
   if ((refillAt += dt) > 5) { refillAt = 0; refillClouds(); }
   if (!leaving && portalCool <= 0 && portalHit(p0, pilot.p) >= 0) {
     portalCool = 3;                                    // закрыл карту, не выбрав, — успеваешь вылететь из портала
@@ -832,7 +1005,7 @@ addEventListener('resize', resize);
 resize();
 
 // ?debug — доступ к пилоту и трассам: так проверяют влёт, не подлетая к кольцу руками
-if (qs.has('debug')) window.__world = { pilot, gates, tracks, byCode, FLY, openMap, closeMap, jumpTo, PORTAL_POS, crew, peers, get net() { return net; }, get spaceState() { return spaceState; }, get target() { return target; } };
+if (qs.has('debug')) window.__world = { pilot, gates, tracks, byCode, FLY, openMap, closeMap, jumpTo, PORTAL_POS, crew, peers, world, lootList, lootGone, setBuilding, putBlock, takeBlock, get aimTake() { return aimTake; }, get net() { return net; }, get spaceState() { return spaceState; }, get target() { return target; } };
 
 showMats(false);
 showPilots();

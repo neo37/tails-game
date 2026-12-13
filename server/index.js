@@ -11,7 +11,7 @@
  * последнего снимка. Никого не осталось — комната удаляется.
  */
 import { genTrackApi } from './gen-track.js';
-import { spaceMsg, spaceLeave } from './space.js';
+import { spaceMsg, spaceLeave, spaceInit } from './space.js';
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -40,7 +40,8 @@ const log = (...a) => { if (!process.env.QUIET) console.log(new Date().toISOStri
 // Каталог без авторов и свободного текста: код трассы и номер. Жалобы считаются с разных устройств, три жалобы скрывают трассу.
 const DATA_DIR = process.env.DATA_DIR || path.join(ROOT, '.data');
 const TRACKS_FILE = path.join(DATA_DIR, 'tracks.json');
-const music = musicApi(DATA_DIR, ROOT);   // радио гонок: mp3 из админки (/admin)
+const music = musicApi(DATA_DIR, ROOT);
+spaceInit(DATA_DIR);   // общий космос: построенные блоки и утащенные трофеи (server/space.js)   // радио гонок: mp3 из админки (/admin)
 const MAX_TRACKS = 2000, MAX_PUBLISH_PER_HOUR = 60, HIDE_AT = 3;
 let tracks = [];
 try { tracks = JSON.parse(fs.readFileSync(TRACKS_FILE, 'utf8')); } catch { /* каталог ещё пуст */ }
