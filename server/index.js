@@ -10,6 +10,7 @@
  * Ушёл хост — хостом становится следующий по очереди входа, он продолжает игру со своего
  * последнего снимка. Никого не осталось — комната удаляется.
  */
+import { genTrackApi } from './gen-track.js';
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -127,6 +128,7 @@ function serveStatic(req, res) {
   if (url === '/healthz') { res.writeHead(200); res.end('ok'); return; }
   if (music(req, res, url)) return;
   if (url.startsWith('/api/tracks') && tracksApi(req, res, url)) return;
+  if (genTrackApi(req, res, url, { json, readBody })) return;   // ИИ-трасса по описанию (server/gen-track.js)
   const file = path.join(ROOT, url);
   if (!PUBLIC.test(url) || url.includes('..') || !file.startsWith(ROOT + path.sep)) { res.writeHead(404); res.end('нет такого'); return; }
   fs.stat(file, (err, st) => {
@@ -171,7 +173,7 @@ function roomView(r) {
     code: r.code, map: r.map, level: r.level, lv: r.lv, levelName: r.levelName, pub: r.pub, ff: !!r.ff, status: r.status, host: r.host,
     players: r.order.map((tok) => {
       const p = people.get(tok);
-      return { id: p.id, name: p.name, color: p.color, emoji: p.emoji, hero: p.hero, tint: p.tint, ship: p.ship, kit: p.kit, online: !!p.ws };
+      return { id: p.id, name: p.name, color: p.color, emoji: p.emoji, hero: p.hero, tint: p.tint, look: p.look, ship: p.ship, kit: p.kit, online: !!p.ws };
     }),
   };
 }
@@ -262,7 +264,8 @@ wss.on('connection', (ws, req) => {
       me.name = isNick(m.name) ? m.name : 'Игрок';     // ник только из готовых слов (src/nick.js); старые версии могли прислать любой текст
       me.color = COLOR.test(m.color) ? m.color : '#ffd447';
       me.emoji = EMOJIS.includes(m.emoji) ? m.emoji : '🦊';
-      me.hero = ['maskot', 'ghost'].includes(m.hero) ? m.hero : 'maskot';   // старые версии могли прислать dancer
+      me.hero = ['maskot', 'ghost', 'robo', 'kitty', 'dino', 'penguin', 'bunny', 'mine'].includes(m.hero) ? m.hero : 'maskot';   // старые версии могли прислать dancer
+      me.look = typeof m.look === 'string' && /^[0-9a-c]{8}$/.test(m.look) ? m.look : '';   // облик своего героя: только индексы деталей (src/toys.js)
       me.tint = COLOR.test(m.tint) ? m.tint : '';
       me.ship = ['wedge', 'arrow', 'delta'].includes(m.ship) ? m.ship : 'wedge';
       me.kit = typeof m.kit === 'string' && /^[a-z0-9,-]{0,90}$/.test(m.kit) ? m.kit : '';   // ачивки корабля: только id из каталога

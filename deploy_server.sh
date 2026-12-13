@@ -12,6 +12,7 @@ After=network.target
 [Service]
 WorkingDirectory=/opt/tails-game
 Environment=PORT=8841 HOST=127.0.0.1 QUIET=1 DATA_DIR=/var/lib/tails-game
+EnvironmentFile=-/etc/tails-game.env
 StateDirectory=tails-game
 ExecStart=/usr/bin/node server/index.js
 Restart=always
@@ -44,6 +45,11 @@ fi
 if ! grep -q "tails/play/api/admin" $C; then
   cp $C /root/spacecode.business.nginx.bak-$(date +%s)
   sed -i "s#^\(\s*\)location /tails/play/ { proxy_pass http://127.0.0.1:8841/; proxy_http_version 1.1; }#&\n\1location /tails/play/api/admin/ { proxy_pass http://127.0.0.1:8841/api/admin/; proxy_http_version 1.1; client_max_body_size 32m; proxy_request_buffering off; proxy_read_timeout 300s; }#" $C
+fi
+# ИИ-трасса: лимит запросов по IP игрока — nginx передаёт его в X-Real-IP
+if ! grep -q "location /tails/play/ { proxy_pass http://127.0.0.1:8841/; proxy_http_version 1.1; proxy_set_header X-Real-IP" $C; then
+  cp $C /root/spacecode.business.nginx.bak-$(date +%s)
+  sed -i "s#location /tails/play/ { proxy_pass http://127.0.0.1:8841/; proxy_http_version 1.1; }#location /tails/play/ { proxy_pass http://127.0.0.1:8841/; proxy_http_version 1.1; proxy_set_header X-Real-IP \$remote_addr; proxy_read_timeout 150s; }#" $C
 fi
 nginx -t && systemctl reload nginx'
 sleep 1
