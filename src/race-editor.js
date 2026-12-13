@@ -7,7 +7,8 @@ import * as THREE from 'three';
 import { Joystick } from './runner.js';
 import { instantPress } from './touch-camera.js';
 import { apiBase } from './net.js';
-import { points, TASKS, MINUTES_PER_DAY, AD_PTS, ADS_PER_DAY } from './points.js';
+import { points, TASKS, MINUTES_PER_DAY, AD_PTS, ADS_PER_DAY, AI_TRACK_PRICE } from './points.js';
+import { openMath } from './math-earn.js';
 import { adButton, adsAvailable, adsLeftToday } from './ads.js';
 import { W, H, CELL, MAX_BLOCKS, BLOCKS, T, DIFFS, keyOf, xyzOf, inField, newDesign, encode, decode, analyze, autoComplete, autoFork, trackName, myRaces } from './race-design.js';
 
@@ -289,6 +290,58 @@ function build(list, what) {
   toast(`${what} ${ops.length} ${ops.length < 5 ? 'блока' : 'блоков'}. Не нравится — нажми ↩️`, 2600);
 }
 $('btn-fix').onclick = () => build(fixOps, '🪄 Достроил');
+
+/* ── 🤖 ИИ-трасса по описанию: текст (можно надиктовать микрофоном клавиатуры) → server/gen-track.js. Стоит AI_TRACK_PRICE ⭐ ── */
+function openAi() {
+  const back = document.createElement('div');
+  back.className = 'ai-back';
+  back.innerHTML = `<div class="ai" role="dialog" aria-label="ИИ-трасса">
+    <div class="ai-top"><b>🤖 ИИ построит трассу</b><button type="button" class="ai-x" aria-label="Закрыть">✕</button></div>
+    <p>Напиши, какую трассу хочешь: длинную или короткую, спираль, змейку, горки, много ускорителей или преград.</p>
+    <p class="ai-mic">🎤 Не хочешь печатать? Нажми микрофон на клавиатуре телефона и расскажи голосом.</p>
+    <textarea maxlength="400" rows="4" placeholder="Например: длинная спираль вверх, много ускорителей и немного камней"></textarea>
+    <div class="ai-row"><span class="ai-bal"></span><button type="button" class="chip go ai-go">✨ Построить за ⭐${AI_TRACK_PRICE}</button></div>
+    <div class="ai-msg"></div></div>`;
+  document.body.appendChild(back);
+  const q = (c) => back.querySelector(c), ta = q('textarea');
+  const info = () => { q('.ai-bal').textContent = `У тебя ⭐${points.balance()}`; };
+  const close = () => back.remove();
+  q('.ai-x').onclick = close;
+  back.addEventListener('click', (e) => { if (e.target === back) close(); });
+  info();
+  setTimeout(() => ta.focus(), 50);
+  q('.ai-go').onclick = async () => {
+    const text = ta.value.trim(), msg = q('.ai-msg'), go = q('.ai-go');
+    if (text.length < 3) { msg.textContent = 'Напиши хотя бы пару слов о трассе'; return; }
+    if (points.balance() < AI_TRACK_PRICE) {
+      msg.innerHTML = `Нужно ⭐${AI_TRACK_PRICE}, а у тебя ⭐${points.balance()}. <button type="button" class="chip ai-math">🧮 Заработать примерами</button>`;
+      q('.ai-math').onclick = () => openMath(info);
+      return;
+    }
+    go.disabled = true; ta.disabled = true;
+    msg.textContent = '⏳ ИИ строит трассу… это 5–20 секунд';
+    try {
+      const r = await fetch(`${apiBase()}api/gen-track`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text }) });
+      const j = await r.json().catch(() => ({}));
+      const d = j.code && decode(j.code);
+      if (!r.ok || !d) throw new Error(j.error || 'Не получилось, попробуй ещё раз');
+      if (!points.spend(AI_TRACK_PRICE)) throw new Error('Не хватает ⭐');
+      const ops = [];
+      for (const k of [...blocks.keys()]) setBlock(k, -1, ops);       // старая трасса уходит в «↩️ шаг назад»
+      for (const [k, t] of d.blocks) setBlock(k, t, ops);
+      undoStack.push(ops);
+      design.a = d.a; design.b = d.b; design.d = d.d;
+      refresh();
+      frameAll();
+      close();
+      toast(`🤖 Готово: «${trackName(design)}», ${d.blocks.size} блоков, −⭐${AI_TRACK_PRICE}. Не нравится — ↩️`, 3600);
+    } catch (e) {
+      msg.textContent = `😕 ${e.message || e}. ⭐ не списаны.`;
+      go.disabled = false; ta.disabled = false;
+    }
+  };
+}
+$('btn-ai').onclick = openAi;
 $('btn-fixfork').onclick = () => build(forkOps, '🔀 Достроил с развилкой:');
 $('btn-name').onclick = () => { design.a = Math.floor(Math.random() * 16); design.b = Math.floor(Math.random() * 16); refresh(); };
 $('btn-diff').onclick = () => { const ids = Object.keys(DIFFS); design.d = ids[(ids.indexOf(design.d) + 1) % ids.length]; refresh(); };
@@ -351,14 +404,17 @@ function pickAt(cx, cy) {
 
 /* ── камера и полёт ── */
 let yaw = Math.PI, pitch = -0.8;       // поле впереди и внизу
-{
+function frameAll() {
   // вся трасса в кадре: отступаем назад и вверх по её размеру
+  if (!blocks.size) return;
+  yaw = Math.PI; pitch = -0.8;
   const ks = [...blocks.keys()].map(xyzOf);
   const span = (i) => [Math.min(...ks.map((q) => q[i])), Math.max(...ks.map((q) => q[i]))];
   const [x0, x1] = span(0), [z0, z1] = span(2), [, y1] = span(1);
   const size = Math.max(x1 - x0, z1 - z0, 8);
   camera.position.set(((x0 + x1) / 2) * CELL, (y1 + 3 + size * 0.62) * CELL, (z0 - 2 - size * 0.75) * CELL);
 }
+frameAll();
 const joy = new Joystick($('joy'));
 const onTap = (x, y) => apply(pickAt(x, y));
 joy.floatIn(canvas, (x) => x < innerWidth * 0.3, onTap);

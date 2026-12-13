@@ -33,6 +33,23 @@ body { touch-action: none; user-select: none; -webkit-user-select: none; font-fa
 #quest-list .t.done { opacity: .55; }
 #quest-list .t .p { margin-left: auto; color: #ffd447; font-weight: 800; white-space: nowrap; }
 #quest-list .shop { display: block; margin-top: 6px; padding: 6px; border-radius: 10px; background: #ffd447; color: #3a2400; font-weight: 800; text-align: center; text-decoration: none; }
-@media (max-width: 900px) { #btn-pub .t, #btn-fixfork .t { display: none; } #btn-name { max-width: 130px; } }
+@media (max-width: 900px) { #btn-pub .t, #btn-fixfork .t, #btn-ai .t { display: none; } #btn-name { max-width: 96px; } }
 @media (max-width: 720px) { #btn-name { display: none; } #status { font-size: 12px; } .chip { padding: 0 8px; font-size: 13px; } }
 @media (max-width: 480px) { #btn-diff { display: none; } #top .round { width: 38px; } }
+
+/* 🤖 ИИ-трасса */
+.ai-back { position: fixed; inset: 0; z-index: 40; background: #020c18cc; display: grid; place-items: center; padding: 12px; }
+.ai { width: min(460px, 100%); max-height: 100%; overflow: auto; background: linear-gradient(180deg, #123a5c, #0b2440); border: 2px solid #ffffff30; border-radius: 20px; padding: 14px 16px; color: #fff; font: 15px/1.4 var(--font); box-shadow: 0 12px 40px #000a; }
+.ai-top { display: flex; align-items: center; gap: 8px; } .ai-top b { flex: 1; font-size: 18px; }
+.ai-x { width: 38px; height: 38px; border-radius: 50%; border: 2px solid #ffffff40; background: #ffffff14; color: #fff; font-size: 16px; cursor: pointer; }
+.ai p { margin: 8px 0; opacity: .9; } .ai .ai-mic { font-size: 13px; color: #ffd447; }
+.ai textarea { width: 100%; box-sizing: border-box; border-radius: 12px; border: 2px solid #ffffff40; background: #06192b; color: #fff; font: 16px/1.4 var(--font); padding: 10px; resize: vertical; }
+.ai-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 10px; }
+.ai-bal { font-weight: 800; color: #ffd447; }
+.ai-msg { min-height: 20px; margin-top: 8px; font-weight: 700; }
+.ai-go[disabled] { opacity: .6; }
+/* пока трасса не готова (видна «Достроить»), публиковать нечего — освобождаем место в панели */
+#top:has(#btn-fix:not([hidden])) #btn-pub, #top:has(#btn-fixfork:not([hidden])) #btn-pub { display: none; }
+@media (max-width: 760px) { #top:has(#btn-fixfork:not([hidden])) #btn-fixfork { display: none; } }
+@media (max-width: 480px) { #top:has(#btn-fix:not([hidden])) #btn-team { display: none; } }
+@media (max-width: 480px) { #btn-save { display: none; } }   /* трасса и так сохраняется сама после каждой правки */

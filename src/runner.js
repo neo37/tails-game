@@ -6,13 +6,23 @@
  */
 import * as THREE from 'three';
 import { clone as cloneSkinned } from 'three/addons/utils/SkeletonUtils.js';
+import { makeToy, animateToy, TOY_PRESETS } from './toys.js';
 
 /** Кого можно выбрать в профиле. Скелет у моделей один, поэтому клипы подходят обеим. */
 export const HEROES = {
   dancer: { name: 'Танцовщица', emoji: '💃', url: 'assets/characters/tiny-dancer.glb' },
   maskot: { name: 'Маскот', emoji: '⚡', url: 'models/maskot.web.glb' },
   ghost: { name: 'Призрак', emoji: '👻', url: null },     // без модели: рисуется кодом, растёт за ракушки, как замок
+  // герои из фигур (src/toys.js): двигаются сами, без скелетных клипов
+  robo: { name: 'Робот', emoji: '🤖', url: null, look: TOY_PRESETS.robo },
+  kitty: { name: 'Котик', emoji: '🐱', url: null, look: TOY_PRESETS.kitty },
+  dino: { name: 'Динозаврик', emoji: '🦖', url: null, look: TOY_PRESETS.dino },
+  penguin: { name: 'Пингвин', emoji: '🐧', url: null, look: TOY_PRESETS.penguin },
+  bunny: { name: 'Зайка', emoji: '🐰', url: null, look: TOY_PRESETS.bunny },
+  mine: { name: 'Мой герой', emoji: '🎨', url: null, mine: true },   // облик из конструктора в профиле
 };
+/** Герой собран из фигур (не 3D-модель и не Призрак). */
+export const isToy = (hero) => !!(HEROES[hero] && (HEROES[hero].look || HEROES[hero].mine));
 const GHOST_SCALE = [1, 1.3, 1.65, 2.1];   // стадии роста призрака
 
 export const ghostKit = (() => {
@@ -114,8 +124,8 @@ const ONE_SHOT = { jump: ['Jump', '360_Power_Spin_Jump', 'Skip_Forward'], build:
                    cheer: ['Cheer', 'Dance', 'All_Night_Dance'], sad: ['Kneel_Idle', 'Kneeling_Reload'] };
 
 export class Runner {
-  constructor(scene, { color = '#ffd447', name = '', me = false, hero = 'maskot', tint = '' } = {}) {
-    if (hero === 'dancer') hero = 'maskot';     // персонаж игрока: Танцовщицы больше нет
+  constructor(scene, { color = '#ffd447', name = '', me = false, hero = 'maskot', tint = '', look = '' } = {}) {
+    if (hero === 'dancer' || !HEROES[hero]) hero = 'maskot';     // персонаж игрока: Танцовщицы больше нет
     this.scene = scene;
     this.root = new THREE.Group();
     this.body = new THREE.Group();       // для подпрыгивания без клипа
@@ -124,8 +134,12 @@ export class Runner {
     this.stage = 1;
     this.scaleNow = 1;
     const SRC = SRCS[hero] || SRCS.maskot || Object.values(SRCS)[0];
+    this.toy = isToy(hero) ? makeToy(HEROES[hero].mine ? look : HEROES[hero].look, HEROES[hero].mine ? '' : tint) : null;
+    this.toyState = { t: 0, speedK: 0, air: false, shot: null };
     if (this.ghost) {
       this.model = this.makeGhost(tint);
+    } else if (this.toy) {
+      this.model = this.toy.group;
     } else {
       this.model = cloneSkinned(SRC.gltf.scene);
       this.model.scale.setScalar(SRC.scale);
@@ -136,12 +150,12 @@ export class Runner {
       if (o.isBone && !this.hips && /hips/i.test(o.name)) this.hips = o;
       if (o.isMesh) {
         o.castShadow = true; o.frustumCulled = false;
-        if (tint && !this.ghost) o.material = wrapColor(o.material, tint);
+        if (tint && !this.ghost && !this.toy) o.material = wrapColor(o.material, tint);
       }
     });
     this.mixer = new THREE.AnimationMixer(this.model);
     this.actions = {};
-    if (!this.ghost) for (const c of SRC.gltf.animations) this.actions[c.name] = this.mixer.clipAction(c);
+    if (!this.ghost && !this.toy) for (const c of SRC.gltf.animations) this.actions[c.name] = this.mixer.clipAction(c);
     this.walk = this.actions.Walking;
     this.run = this.actions.Running;
     for (const a of [this.walk, this.run]) if (a) { a.play(); a.setEffectiveWeight(0); }
@@ -285,6 +299,12 @@ export class Runner {
 
   /** Разовый клип поверх ходьбы. loops — сколько раз (танец можно дольше). */
   playShot(kind, { loops = 1, lock = true, seconds = 0 } = {}) {
+    if (this.toy) {                      // герой из фигур: движение считает animateToy
+      const dur = seconds || { jump: 0.5, build: 0.9, dance: 4, cheer: 3, sad: 3 }[kind] * loops;
+      this.toyState.shot = { kind, t: 0, dur };
+      this.shotLock = lock;
+      return true;
+    }
     const a = this.clipFor(kind);
     if (!a) return false;
     if (this.shot && this.shot !== a) this.shot.fadeOut(0.15);
@@ -303,6 +323,7 @@ export class Runner {
   }
 
   endShot() {
+    if (this.toy) { this.toyState.shot = null; return; }
     if (!this.shot) return;
     this.shot.fadeOut(0.2);
     this.shot = null;
@@ -324,6 +345,13 @@ export class Runner {
       this.body.worldToLocal(this._v);
       this.model.position.x -= this._v.x;
       this.model.position.z -= this._v.z;
+    }
+    if (this.toy) {
+      const st = this.toyState;
+      st.t += dt; st.speedK = this.speedK; st.air = this.air;
+      if (st.shot && (st.shot.t += dt) >= st.shot.dur) st.shot = null;
+      this.shot = st.shot;               // пока идёт «разовое» движение, ходьба его не сбивает
+      animateToy(this.toy.parts, st, dt);
     }
     if (this.ghost) {                    // парит, при ударе вспыхивает, растёт плавно
       this.ghostT = (this.ghostT || 0) + dt;

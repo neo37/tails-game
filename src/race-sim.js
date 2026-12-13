@@ -20,8 +20,10 @@ export const START_S = 30;
  * собирается через regrow секунд. Столкновение кораблей: оба становятся призраками, теряют немного скорости
  * и расталкиваются в стороны.
  */
-export const CRASH = { ghost: 1.8, keep: 0.62, regrow: 4.5, bumpKeep: 0.88, push: 9, bumpS: 2.4 };
+export const CRASH = { ghost: 1.8, keep: 0.62, regrow: 4.5, bumpKeep: 0.92, push: 9, bumpS: 2.4, bounce: 0.4 };
 export const WIND = { time: 1.6, push: 34, top: 1.35, low: 0.35 };
+
+const NO_UP = { speed: 1, accel: 1, steer: 1, grip: 1, keep: CRASH.keep, rush: 1, ammo: 0 };
 
 export function rng(seed) {
   let a = seed >>> 0;
@@ -215,16 +217,17 @@ export function newRacer(lane = 0) {
 export function stepRacer(p, input, course, t, dt, vmaxK = 1) {
   const ev = [];
   let track = routeOf(course, p);
-  const vmax = track.def.vmax * vmaxK * ((p.mud || 0) > 0 ? BOMB.cap : 1);
+  const up = p.up || NO_UP;                // улучшения корабля (src/upgrades.js), у ботов и чужих — нет
+  const vmax = track.def.vmax * vmaxK * up.speed * ((p.mud || 0) > 0 ? BOMB.cap : 1);
   // плавный разгон: чем ближе к максимуму, тем медленнее; после ускорителя лишнее так же плавно гаснет
   if (input.brake) p.v = Math.max(track.def.vmax * 0.18, p.v - BRAKE * dt);
-  else p.v += (vmax - p.v) * ACCEL * dt + (p.v < vmax * 0.12 ? 6 * dt : 0);
+  else p.v += (vmax - p.v) * ACCEL * up.accel * ((p.ghost || 0) > 0 ? up.rush : 1) * dt + (p.v < vmax * 0.12 ? 6 * dt : 0);
   const k = Math.min(1.3, p.v / track.def.vmax), k2 = k * k;
-  const grip = GRIP_SLOW + (GRIP_FAST - GRIP_SLOW) * Math.min(1, k2);
-  const steer = p.stun > 0 ? 0 : 1;
+  const grip = (GRIP_SLOW + (GRIP_FAST - GRIP_SLOW) * Math.min(1, k2)) * up.steer;   // рули: резче и тяга, и гашение бокового хода
+  const steer = p.stun > 0 ? 0 : up.steer;
   const b = [0, 0];
   sample(track, p.s, track.bend, b, 2);
-  const cx = -b[0] * track.cf * p.v * p.v, cy = -b[1] * track.cf * p.v * p.v;  // наружу из виража
+  const cx = -b[0] * track.cf * p.v * p.v / up.grip, cy = -b[1] * track.cf * p.v * p.v / up.grip;  // наружу из виража; стабилизаторы ослабляют занос
   p.vx += (input.x * THRUST * steer + cx - p.vx * grip) * dt;
   p.vy += (input.y * THRUST * steer + cy - p.vy * grip) * dt;
   p.x += p.vx * dt;
@@ -249,7 +252,7 @@ export function stepRacer(p, input, course, t, dt, vmaxK = 1) {
     const nx = p.x / r, ny = p.y / r, out = p.vx * nx + p.vy * ny;
     p.x = nx * lim; p.y = ny * lim;
     if (out > 0) { p.vx -= nx * out * 1.35; p.vy -= ny * out * 1.35; }
-    p.v *= 1 - Math.min(0.5, dt * 0.55);
+    p.v *= 1 - Math.min(0.5, dt * 0.55 / up.grip);
     if (p.scrape <= 0 && out > 6) ev.push(['wall']);
     p.scrape = 0.25;
   }
@@ -291,7 +294,7 @@ export function stepRacer(p, input, course, t, dt, vmaxK = 1) {
     // удар: преграда рассыпается, корабль чуть замедляется и становится призраком
     const idx = p.next++;
     o.brokenTill = t + CRASH.regrow;
-    p.v *= CRASH.keep;
+    p.v *= up.keep;
     p.ghost = CRASH.ghost;
     ev.push(['crash', o.kind, p.route || 0, idx, p.x, p.y]);
   }
@@ -306,18 +309,28 @@ export function touching(a, b) {
   return Math.abs(a.s - b.s) < CRASH.bumpS && Math.hypot(a.x - b.x, a.y - b.y) < BODY_R * 1.9;
 }
 
-/** Столкновение: оба призраки, немного медленнее, расталкиваются в сечении. local — каким кораблём управляем здесь. */
+/**
+ * Столкновение — упругий удар с потерями по массам (p.mass, по умолчанию 1): нормаль от B к A в (x, y, s),
+ * импульс J = −(1+e)·(vA−vB)·n / (1/mA + 1/mB). Тяжёлый корабль отлетает меньше лёгкого. Чтобы корабли всегда
+ * расходились, импульс не меньше CRASH.push·2·m_прив. Оба — призраки и чуть медленнее. local — каким кораблём
+ * управляем здесь (чужой двигает его хозяин). Возвращает нормаль и импульс — по ним разлетаются осколки.
+ */
 export function bump(a, b, localA = true, localB = true) {
-  let nx = a.x - b.x, ny = a.y - b.y;
-  const l = Math.hypot(nx, ny) || 1;
-  if (l < 1e-3) { nx = 1; ny = 0; } else { nx /= l; ny /= l; }
-  for (const [p, sgn, local] of [[a, 1, localA], [b, -1, localB]]) {
+  const ma = a.mass || 1, mb = b.mass || 1;
+  let nx = a.x - b.x, ny = a.y - b.y, ns = (a.s - b.s) * 0.5;
+  const l = Math.hypot(nx, ny, ns);
+  if (l < 1e-3) { nx = 1; ny = 0; ns = 0; } else { nx /= l; ny /= l; ns /= l; }
+  const vn = (a.vx - b.vx) * nx + (a.vy - b.vy) * ny + (a.v - b.v) * ns;
+  const red = (ma * mb) / (ma + mb);
+  const J = Math.max(vn < 0 ? -(1 + CRASH.bounce) * vn * red : 0, CRASH.push * 2 * red);
+  for (const [p, sgn, m, local] of [[a, 1, ma, localA], [b, -1, mb, localB]]) {
     p.ghost = CRASH.ghost;
     if (!local) continue;
-    p.v *= CRASH.bumpKeep;
-    p.vx += nx * sgn * CRASH.push;
-    p.vy += ny * sgn * CRASH.push;
+    p.vx += (sgn * J * nx) / m;
+    p.vy += (sgn * J * ny) / m;
+    p.v = Math.max(0, (p.v + (sgn * J * ns) / m) * CRASH.bumpKeep);
   }
+  return { nx, ny, ns, J };
 }
 
 /* ── выстрелы: заряд летит вдоль тоннеля быстрее стрелка, попадание замедляет, преграды заряд гасят ── */

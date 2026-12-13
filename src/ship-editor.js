@@ -7,6 +7,7 @@ import { me, saveMe, SHIP_IDS } from './net.js';
 import { SHIPS, shipIcon, makeShip } from './ships.js';
 import { SHOP, SLOTS, points, itemById } from './points.js';
 import { adButton } from './ads.js';
+import { UPGRADES, maxLevel, nextPrice } from './upgrades.js';
 
 const $ = (id) => document.getElementById(id);
 const qs = new URLSearchParams(location.search);
@@ -45,7 +46,17 @@ const NAMES = { paint: '🎨 Раскраска', wings: '🪽 Крылья', tr
 function render() {
   $('bal').textContent = `⭐ ${points.balance()}`;
   const bal = points.balance();
-  let html = `<h3>🚀 Форма</h3><div class="items" data-slot="ship">${SHIP_IDS.map((id) => `<button type="button" data-id="${id}" class="${profile.ship === id ? 'on' : ''}">${shipIcon(id, profile.color)}<span>${SHIPS[id].name}</span></button>`).join('')}</div>`;
+  // улучшения для гонки: уровни-точки, что даст следующий уровень и сколько стоит
+  const lv = points.upgrades();
+  let html = `<h3>⚙️ Улучшения для гонки</h3><div class="upgs">${UPGRADES.map((u) => {
+    const l = lv[u.id] || 0, top = maxLevel(u.id), price = nextPrice(u.id, l);
+    const dots = Array.from({ length: top }, (_, i) => `<i class="${i < l ? 'on' : ''}"></i>`).join('');
+    return `<button type="button" class="upg${u.pricey ? ' pricey' : ''}${l >= top ? ' max' : bal < price ? ' cant' : ''}" data-upg="${u.id}">
+      <b>${u.icon}</b><span class="n">${u.name}</span><span class="d">${dots}</span>
+      <span class="w">${u.what}</span><span class="now">${l ? u.fmt(u.lv[l]) : 'нет'}${l < top ? ` → ${u.fmt(u.lv[l + 1])}` : ''}</span>
+      <span class="price">${l >= top ? '✅ максимум' : `⭐${price}`}</span></button>`;
+  }).join('')}</div>`;
+  html += `<h3>🚀 Форма</h3><div class="items" data-slot="ship">${SHIP_IDS.map((id) => `<button type="button" data-id="${id}" class="${profile.ship === id ? 'on' : ''}">${shipIcon(id, profile.color)}<span>${SHIPS[id].name}</span></button>`).join('')}</div>`;
   for (const slot of SLOTS) {
     html += `<h3>${NAMES[slot]}</h3><div class="items" data-slot="${slot}"><button type="button" data-id="" class="${kit[slot] ? '' : 'on'}"><b>✖</b><span>Без</span></button>`;
     for (const it of SHOP.filter((x) => x.kind === slot)) {
@@ -58,6 +69,17 @@ function render() {
   $('shop').innerHTML = html;
 }
 $('shop').addEventListener('click', (e) => {
+  const ub = e.target.closest('button[data-upg]');
+  if (ub) {
+    const u = UPGRADES.find((x) => x.id === ub.dataset.upg), l = points.upgrades()[u.id] || 0, price = nextPrice(u.id, l);
+    if (l >= maxLevel(u.id)) { toast(`${u.icon} ${u.name}: уже максимум`); return; }
+    if (points.balance() < price) { toast(`Нужно ⭐${price}, а у тебя ⭐${points.balance()}. ⭐ дают гонки и «🏆 Редактор с заданиями»!`, 3200); return; }
+    if (!confirm(`${u.icon} ${u.name}, уровень ${l + 1}: ${u.fmt(u.lv[l + 1])}. Купить за ⭐${price}?`)) return;
+    points.buyUpgrade(u.id);
+    toast(`🎉 ${u.icon} ${u.name} — уровень ${l + 1}!`, 2500);
+    render();
+    return;
+  }
   const b = e.target.closest('button[data-id]');
   if (!b) return;
   const slot = b.parentElement.dataset.slot, id = b.dataset.id;

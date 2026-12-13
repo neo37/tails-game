@@ -397,6 +397,31 @@ function sketch(a, b, d, from, script) {
   }
   return { a, b, d, blocks };
 }
+/**
+ * Спираль-конус вверх: витки-квадраты, каждый следующий на 2 этажа выше и на клетку уже с каждой стороны,
+ * поэтому соседние витки не касаются гранями. every — ускоритель через столько блоков; obst — редкая преграда
+ * через столько блоков (0 — без преград), преграды идут по кругу: ворота, камни, вертушка, стена.
+ */
+function spiral(a, b, d, side, laps, every, obst) {
+  const kinds = ['g', 'r', 'b', 'h'];
+  let n = 0, ob = 0, out = ['s'];
+  const run = (dir, len) => {
+    for (let i = 0; i < len; i++) {
+      out.push(dir);
+      n++;
+      if (i === len - 1 || i === 0) continue;                 // на углах и сразу за ними — пусто
+      if (obst && n % obst === 0) out.push(kinds[ob++ % kinds.length]);
+      else if (n % every === 0) out.push('o');
+    }
+  };
+  for (let k = 0; k < laps; k++) {
+    const m = side - 2 * k;
+    run('E', m); run('N', m); run('W', m);
+    if (k === laps - 1) { run('S', m - 2); out.push('f'); break; }
+    run('S', m - 1); out.push('E', 'U', 'U');
+  }
+  return sketch(a, b, d, [1, 0, 1], out.join(' '));
+}
 export const EXAMPLES = [
   sketch(1, 1, 'easy', [6, 0, 4], 's E5 g E5 o E4 N5 h N5 U2 W6 r W6 N6 g E12 o E2 f'),
   sketch(5, 0, 'mid', [4, 0, 4], 's E4 h E3 x @a E3 b E2 g E3 x @m >a N4 E4 o E4 S4 >m E4 N6 g N2 U2 W6 x @c W3 r W3 x @d >c U3 W3 o W3 D3 >d N6 o W4 f'),
@@ -411,7 +436,108 @@ export const EXAMPLES = [
   sketch(13, 3, 'easy', [4, 0, 4], 's E12 g N12 r W6 U2 S14 o S2 W6 f'),
   // длинная лента для новичков
   sketch(6, 14, 'easy', [2, 0, 2], 's E8 g E10 o E8 N3 W8 h W10 r W8 N3 E8 b E10 g E8 N3 W12 o W12 f'),
+  // большая спираль вверх: одни ускорители
+  spiral(3, 4, 'easy', 34, 9, 4, 0),
+  // спираль с редкими преградами
+  spiral(14, 4, 'mid', 34, 9, 5, 29),
 ];
+
+/**
+ * Трасса из шагов со строгой проверкой — для ИИ-генерации (server/gen-track.js): шаги те же, что у sketch,
+ * но выход за поле и наезд на уже построенный блок — ошибка с понятным текстом (её видит модель и исправляется).
+ * Возвращает { design } или { error }.
+ */
+/**
+ * Фигуры для ИИ (и для людей, пишущих шаги): одно слово разворачивается в шаги со спокойной расстановкой.
+ *  spiral:<сторона>:<витков>  — квадратная спираль вверх (E, N, W, S), каждый виток выше на 2 и уже на 1 с каждой стороны;
+ *  snake:<рядов>:<длина>      — ряды на восток и запад, между рядами шаг N3 (пустая клетка между рядами);
+ *  hills:<горок>:<высота>     — на восток: E3, вверх, E3, вниз;
+ *  line:<длина>               — прямо на восток.
+ * Дальше через «:» — что ставить: буквы типов и шаг, например o4 (ускоритель каждые 4 блока), grbh20 (ворота, камни,
+ * вертушка, стена по кругу каждые 20 блоков), w15 (попутный ветер). Ставится только в середине прямых, не на углах.
+ */
+function expandMacro(tok, at = [0, 0, 0], budget = MAX_BLOCKS) {
+  const [cx, cy, cz] = at;   // фигура ужимается под свободное поле от курсора и под остаток блоков
+  const [name, ...rest] = tok.split(':');
+  const nums = [], opts = [];
+  for (const r of rest) { if (/^\d+$/.test(r)) nums.push(Number(r)); else { const m = /^([a-z]+)(\d+)$/.exec(r); if (!m || /[^ghbrowv]/.test(m[1])) return null; opts.push([m[1], Number(m[2]), 0]); } }
+  const segs = [];
+  const clamp = (v, lo, hi, def) => Math.max(lo, Math.min(hi, Number.isFinite(v) ? v : def));
+  if (name === 'spiral') {
+    const side = clamp(nums[0], 4, Math.min(60, W - 1 - cx, W - 1 - cz), 16);
+    let laps = clamp(nums[1], 1, Math.min(11, Math.floor((H - 1 - cy) / 2) + 1), 3);
+    while (laps > 1 && 4 * side * laps - 4 * laps * laps > budget) laps--;
+    for (let k = 0; k < laps; k++) {
+      const m = side - 2 * k;
+      if (m < 4) break;
+      segs.push(['E', m], ['N', m], ['W', m]);
+      if (k === laps - 1 || side - 2 * (k + 1) < 4) { segs.push(['S', m - 2]); break; }
+      segs.push(['S', m - 1], ['E', 1, true], ['U', 2, true]);
+    }
+  } else if (name === 'snake') {
+    const len = clamp(nums[1], 3, Math.min(60, W - 1 - cx), 12);
+    let rows = clamp(nums[0], 1, Math.min(20, Math.floor((W - 1 - cz) / 3) + 1), 4);
+    while (rows > 1 && rows * (len + 3) > budget) rows--;
+    for (let i = 0; i < rows; i++) { segs.push([i % 2 ? 'W' : 'E', len]); if (i < rows - 1) segs.push(['N', 3, true]); }
+  } else if (name === 'hills') {
+    const h = clamp(nums[1], 1, Math.min(8, H - 1 - cy), 3);
+    let n = clamp(nums[0], 1, Math.min(20, Math.floor((W - 4 - cx) / 6)), 3);
+    while (n > 1 && n * (6 + 2 * h) > budget) n--;
+    for (let i = 0; i < n; i++) segs.push(['E', 3], ['U', h, true], ['E', 3], ['D', h, true]);
+    segs.push(['E', 3]);
+  } else if (name === 'line') segs.push(['E', clamp(nums[0], 1, Math.min(63, W - 1 - cx), 10)]);
+  else return null;
+  const out = [];
+  let n = 0;
+  for (const [dir, len, bare] of segs) {
+    for (let i = 0; i < len; i++) {
+      out.push(dir);
+      n++;
+      if (bare || i === 0 || i === len - 1) continue;           // на углах, сразу за ними и на подъёмах — пусто
+      const o = opts.find(([, every]) => n % every === 0);
+      if (o) out.push(o[0][o[2]++ % o[0].length]);
+    }
+  }
+  return out;
+}
+
+export function fromScript(script, { from = [4, 0, 4], d = 'easy', a = 0, b = 0, lenient = false } = {}) {
+  const blocks = new Map(), marks = {};
+  const TYPES = { s: T.start, f: T.finish, g: T.gate, h: T.half, b: T.bar, r: T.rocks, o: T.boost, x: T.fork, w: T.fan, v: T.fanb };
+  const MOVE = { E: [1, 0, 0], W: [-1, 0, 0], N: [0, 0, 1], S: [0, 0, -1], U: [0, 1, 0], D: [0, -1, 0] };
+  let c = from.slice();
+  blocks.set(keyOf(...c), T.path);
+  const toks = String(script || '').trim().split(/[\s,]+/).filter(Boolean);
+  if (toks.length > 4000) return { error: 'too many steps' };
+  const fail = (error) => (lenient && blocks.size >= MIN_BLOCKS ? { design: { a, b, d: DIFFS[d] ? d : 'easy', blocks }, cut: error } : { error });
+  for (let i = 0; i < toks.length; i++) {
+    const t = toks[i];
+    if (/^[a-z]+:/.test(t)) {                     // фигура: разворачиваем от текущего курсора
+      const e = expandMacro(t, c, MAX_BLOCKS - 30 - blocks.size);
+      if (!e) return { error: `"${t}": unknown figure or option` };
+      toks.splice(i, 1, ...e);
+      if (toks.length > 8000) return { error: 'too many steps' };
+      i--;
+      continue;
+    }
+    if (t[0] === '@') marks[t.slice(1)] = c.slice();
+    else if (t[0] === '>') { if (!marks[t.slice(1)]) return { error: `step ${i + 1} "${t}": unknown mark` }; c = marks[t.slice(1)].slice(); }
+    else if (MOVE[t[0].toUpperCase()] && /^[A-Za-z]\d*$/.test(t) && t[0] === t[0].toUpperCase()) {
+      const n = Number(t.slice(1) || 1);
+      if (!(n >= 1 && n <= 63)) return { error: `step ${i + 1} "${t}": bad count` };
+      for (let j = 0; j < n; j++) {
+        c = c.map((v, q) => v + MOVE[t[0]][q]);
+        if (!inField(...c)) return fail(`step ${i + 1} "${t}": leaves the field at x=${c[0]} y=${c[1]} z=${c[2]} (allowed x 0..${W - 1}, y 0..${H - 1}, z 0..${W - 1})`);
+        const k = keyOf(...c);
+        if (blocks.has(k)) return fail(`step ${i + 1} "${t}": runs into an existing block at x=${c[0]} y=${c[1]} z=${c[2]}`);
+        blocks.set(k, T.path);
+        if (blocks.size > MAX_BLOCKS - 30) return fail(`more than ${MAX_BLOCKS - 30} blocks`);
+      }
+    } else if (TYPES[t] !== undefined) blocks.set(keyOf(...c), TYPES[t]);
+    else return { error: `step ${i + 1} "${t}": unknown token` };
+  }
+  return { design: { a, b, d: DIFFS[d] ? d : 'easy', blocks } };
+}
 
 /* ── свои трассы на устройстве ── */
 const KEY = 'tg.my.races';

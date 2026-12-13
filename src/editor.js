@@ -569,7 +569,7 @@ try {
 }
 $('loading').classList.add('done');
 const prof = me();
-runner = new Runner(scene, { color: prof.color, name: '', me: true, hero: prof.hero, tint: prof.tint });
+runner = new Runner(scene, { color: prof.color, name: '', me: true, hero: prof.hero, tint: prof.tint, look: prof.look });
 runner.root.position.set(0, 0, 9);
 changed();
 tick();

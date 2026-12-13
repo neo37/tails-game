@@ -59,7 +59,7 @@ function failPage(text) {
 if (ROOM) {
   $('load-text').textContent = `Входим в командную игру ${ROOM}…`;
   net = new Net();
-  await net.connect({ name: profile.name || 'Игрок', color: profile.color, emoji: profile.emoji });
+  await net.connect({ name: profile.name || 'Игрок', color: profile.color, emoji: profile.emoji, hero: profile.hero, tint: profile.tint, look: profile.look });
   myId = net.id;
   room = await new Promise((resolve) => {
     const t = setTimeout(() => failPage(`Не получилось войти в игру ${ROOM}`), 8000);
@@ -1411,7 +1411,7 @@ function updateRunners(dt) {
     let o = others.get(id);
     if (!o) {
       const r = roster.get(id) || p;
-      o = new Runner(scene, { color: r.color, name: `${r.emoji} ${r.name || 'Игрок'}`, hero: r.hero, tint: r.tint });
+      o = new Runner(scene, { color: r.color, name: `${r.emoji} ${r.name || 'Игрок'}`, hero: r.hero, tint: r.tint, look: r.look });
       o.root.position.set(p.x, 0, p.z);
       others.set(id, o);
     }
@@ -1747,7 +1747,7 @@ function begin() {
   ready = true;
   const dist = fitCamera();
   if (RUNNER_ON) {
-    runner = new Runner(scene, { color: profile.color, name: TEAM ? `${profile.emoji} ${profile.name || 'Я'}` : '', me: true, hero: profile.hero, tint: profile.tint });
+    runner = new Runner(scene, { color: profile.color, name: TEAM ? `${profile.emoji} ${profile.name || 'Я'}` : '', me: true, hero: profile.hero, tint: profile.tint, look: profile.look });
     placeAtHome();
     camera.position.sub(controls.target).multiplyScalar(Math.min(1, 60 / dist)).add(controls.target);
     runner.following = true;

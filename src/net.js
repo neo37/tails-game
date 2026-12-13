@@ -5,10 +5,11 @@
  */
 import { parseKit, kitString } from './shop.js';
 import { isNick, randomNick, safeName, ANON } from './nick.js';
+import { LOOK_RE, randomLook } from './look.js';
 
 export const COLORS = ['#ffd447', '#ff6f91', '#8fd0ff', '#9be37a', '#c7b0ff', '#ffa45c'];
 export const EMOJIS = ['🦊', '🐱', '🐬', '🐢', '🦄', '🐝', '🐙', '🐸', '🐼', '🦁', '🐵', '🐧', '🦉', '🦖', '🐰', '🐯'];
-export const HERO_IDS = ['maskot', 'ghost'];          // Танцовщицу (Tiny Dancer) игроку больше не предлагаем
+export const HERO_IDS = ['maskot', 'ghost', 'robo', 'kitty', 'dino', 'penguin', 'bunny', 'mine'];   // Танцовщицу (Tiny Dancer) больше не предлагаем; mine — свой из конструктора
 export const SHIP_IDS = ['wedge', 'arrow', 'delta'];          // корабль в гонке (src/ships.js)
 export const TINTS = ['', '#ff9dbb', '#8fd0ff', '#9be37a', '#ffe07a', '#c7b0ff', '#ffa45c', '#8b8fa8'];   // цвет поверх текстуры, '' — как есть
 
@@ -23,6 +24,7 @@ export function me() {
     emoji: EMOJIS.includes(m.emoji) ? m.emoji : EMOJIS[0],
     hero: HERO_IDS.includes(m.hero) ? m.hero : HERO_IDS[0],
     tint: TINTS.includes(m.tint) ? m.tint : '',
+    look: LOOK_RE.test(m.look || '') ? m.look : randomLook(),   // облик своего героя (src/toys.js)
     ship: SHIP_IDS.includes(m.ship) ? m.ship : SHIP_IDS[0],
     kit: parseKit(kitString(m.kit || {})),     // надетые ачивки корабля (src/shop.js)
   };

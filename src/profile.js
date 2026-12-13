@@ -1,11 +1,14 @@
 /** Профиль: кто твой персонаж, какого он цвета, как тебя зовут. Всё сохраняется сразу и видно другим в командной игре. */
+import { openMath } from './math-earn.js';
+import { points, MATH_DAY } from './points.js';
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { me, saveMe, COLORS, EMOJIS, TINTS, HERO_IDS, SHIP_IDS } from './net.js';
 import { NICK_ADJ, NICK_WHO, nickOf, nickParts, randomNick } from './nick.js';
 import { SHIPS, shipIcon, makeShip } from './ships.js';
-import { Runner, HEROES, loadRunnerModel } from './runner.js';
+import { Runner, HEROES, loadRunnerModel, isToy } from './runner.js';
+import { LOOK_PARTS, LOOK_COLORS, BELLY_COLORS, parseLook, lookCode, randomLook } from './toys.js';
 
 const $ = (id) => document.getElementById(id);
 const qs = new URLSearchParams(location.search);
@@ -33,9 +36,11 @@ async function draw() {
   await loadRunnerModel(loader, profile.hero);
   if (id !== drawId) return;
   if (runner) runner.dispose();
-  runner = new Runner(scene, { color: profile.color, hero: profile.hero, tint: profile.tint, me: true });
+  runner = new Runner(scene, { color: profile.color, hero: profile.hero, tint: profile.tint, look: profile.look, me: true });
   runner.dance(600);
   $('stage-hint').textContent = profile.hero === 'ghost' ? 'Призрак: в игре растёт за ракушки, как замок' : HEROES[profile.hero].name;
+  $('maker-open').hidden = profile.hero !== 'mine';
+  $('tints').closest('.field').hidden = profile.hero === 'mine';     // у своего героя цвета — в конструкторе
 }
 const save = () => { saveMe(profile); };
 
@@ -63,7 +68,31 @@ function pick(host, list, key, html, redraw) {
     drawShip();
   };
 }
-pick($('heroes'), HERO_IDS, 'hero', (v) => `<button type="button" data-v="${v}">${HEROES[v].emoji} ${HEROES[v].name}</button>`, true);
+pick($('heroes'), HERO_IDS, 'hero', (v) => `<button type="button" data-v="${v}"><b>${HEROES[v].emoji}</b>${HEROES[v].name}</button>`, true);
+$('heroes').addEventListener('click', (e) => { if (e.target.closest('[data-v="mine"]')) openMaker(); });
+
+/* ── конструктор своего героя: детали и цвета, всё видно сразу на сцене ── */
+function renderMaker() {
+  const L = parseLook(profile.look);
+  const rows = LOOK_PARTS.map(([k, title, opts]) => `<div class="row">${title}<div class="opts">${
+    opts.map(([v, n]) => `<button type="button" data-k="${k}" data-v="${v}" class="${L[k] === v ? 'on' : ''}">${n}</button>`).join('')}</div></div>`);
+  const sw = (k, list) => list.map((c) => `<button type="button" data-k="${k}" data-v="${c}" class="sw ${c ? '' : 'same'} ${L[k] === c ? 'on' : ''}" ${c ? `style="background:${c}"` : ''} aria-label="${c || 'как тело'}">${c ? '' : '='}</button>`).join('');
+  rows.push(`<div class="row">Цвет<div class="opts">${sw('color', LOOK_COLORS)}</div></div>`);
+  rows.push(`<div class="row">Живот и лапки<div class="opts">${sw('belly', BELLY_COLORS)}</div></div>`);
+  $('maker-parts').innerHTML = rows.join('');
+}
+function openMaker() { renderMaker(); $('maker').hidden = false; }
+$('maker-open').onclick = openMaker;
+$('maker-done').onclick = () => { $('maker').hidden = true; };
+$('maker-dice').onclick = () => { profile.look = randomLook(); save(); renderMaker(); draw(); };
+$('maker-parts').onclick = (e) => {
+  const b = e.target.closest('button[data-k]');
+  if (!b) return;
+  const L = parseLook(profile.look);
+  L[b.dataset.k] = b.dataset.v;
+  profile.look = lookCode(L);
+  save(); renderMaker(); draw();
+};
 pick($('tints'), TINTS, 'tint', (v) => (v ? `<button type="button" data-v="${v}" style="background:${v}" aria-label="цвет"></button>` : '<button type="button" data-v="" class="none" title="Как есть"></button>'), true);
 pick($('colors'), COLORS, 'color', (v) => `<button type="button" data-v="${v}" style="background:${v}" aria-label="кольцо"></button>`, true);
 pick($('emojis'), EMOJIS, 'emoji', (v) => `<button type="button" data-v="${v}">${v}</button>`, false);
@@ -100,3 +129,11 @@ function tick() {
 try { await draw(); } catch (e) { console.error(e); $('stage-hint').textContent = 'Не получилось загрузить персонажа'; }
 tick();
 if (qs.has('debug')) window.__pf = { profile, get runner() { return runner; }, get ship() { return ship; } };
+
+/* ── заработать ⭐ примерами (src/math-earn.js) ── */
+function earnInfo() {
+  document.getElementById('earn-bal').textContent = `⭐ ${points.balance()}`;
+  document.getElementById('earn-day').textContent = `Сегодня за примеры: ⭐${points.mathToday()} из ${MATH_DAY}`;
+}
+document.getElementById('math-open').onclick = () => openMath(earnInfo);
+earnInfo();

@@ -6,7 +6,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
-import { Runner, Joystick, loadRunnerModel } from './runner.js';
+import { Runner, Joystick, loadRunnerModel, HEROES } from './runner.js';
 import { Net, me as myProfile, COLORS } from './net.js';
 import { MAPS, progress } from './levels.js';
 import { createRadio } from './radio.js';
@@ -14,10 +14,12 @@ import { EXPERIMENTAL } from './flags.js';
 import { RALLY_LEN, rallyState, rallySave, rallyLevel, rallyFinish, rallyNextRound } from './rally.js';
 import { audio } from './audio.js';
 import { TUBE_R, radiusAt, buildTrack, sample, barAngle, newRacer, stepRacer, botInput, routeOf, fire, stepShot, shotHits, zap, botAims, worldAt, SHOT, mudBomb, BOMB, CRASH, touching, bump } from './race-sim.js';
-import { Debris } from './debris.js';
+import { Debris, fracture, DENSITY, SHIP_MASS } from './debris.js';
 import { buildCourse, decode as decodeTrack, W as FIELD, CELL as FIELD_CELL } from './race-design.js';
 import { makeShip, addFlames } from './ships.js';
 import { parseKit, kitString, itemById } from './shop.js';
+import { points } from './points.js';
+import { upgradeStats } from './upgrades.js';
 import { replays } from './replays.js';
 
 const $ = (id) => document.getElementById(id);
@@ -50,7 +52,7 @@ let def = null;
 if (ROOM) {
   $('load-text').textContent = `Входим в гонку ${ROOM}…`;
   net = new Net();
-  await net.connect({ name: profile.name || 'Игрок', color: profile.color, emoji: profile.emoji, hero: profile.hero, tint: profile.tint, ship: profile.ship, kit: kitString(profile.kit) });
+  await net.connect({ name: profile.name || 'Игрок', color: profile.color, emoji: profile.emoji, hero: profile.hero, tint: profile.tint, look: profile.look, ship: profile.ship, kit: kitString(profile.kit) });
   myId = net.id;
   room = await new Promise((resolve) => {
     const t = setTimeout(() => failPage(`Не получилось войти в гонку ${ROOM}`), 8000);
@@ -243,7 +245,7 @@ function planeAt(s, track = course.routes[0]) {
 }
 
 /* преграды */
-const spinners = [], tumblers = [], fans = [];
+const spinners = [], tumblers = [], fans = [], breakable = [];
 /** Вентилятор на всё сечение тоннеля: рама, лопасти и бегущие стрелки по направлению ветра. w = +1 попутный, −1 встречный. */
 function makeFan(w) {
   const col = w > 0 ? 0x5ff0ff : 0xff6a3c;
@@ -288,7 +290,7 @@ const BREAKS = new Set(['gate', 'half', 'bar', 'rocks']);   // что рассы
   for (const { track: route, o } of draws) {
     const g = planeAt(o.s, route);
     if (o.k && o.k !== 1) g.scale.set(o.k, o.k, 1);   // в широкой части преграда растянута на всё сечение
-    if (BREAKS.has(o.kind)) { o.mesh = g; o.scale0 = g.scale.clone(); }   // разбивается при ударе
+    if (BREAKS.has(o.kind)) { o.mesh = g; o.scale0 = g.scale.clone(); breakable.push(o); }   // разбивается при ударе
     if (o.kind === 'gate') {
       const sh = new THREE.Shape();
       sh.absarc(0, 0, TUBE_R, 0, Math.PI * 2);
@@ -343,6 +345,11 @@ const BREAKS = new Set(['gate', 'half', 'bar', 'rocks']);   // что рассы
 }
 
 /* ── разбитые преграды и осколки ── */
+/** Направление в мире по смещению (dx, dy в сечении, ds вдоль тоннеля) у точки s. */
+function worldDir(track, s, dx, dy, ds) {
+  const R = sample(track, s, track.right, [0, 0, 0]), U = sample(track, s, track.up, [0, 0, 0]), T = sample(track, s, track.tan, [0, 0, 0]);
+  return new THREE.Vector3(R[0] * dx + U[0] * dy + T[0] * ds, R[1] * dx + U[1] * dy + T[1] * ds, R[2] * dx + U[2] * dy + T[2] * ds).normalize();
+}
 const debris = new Debris(scene);
 const broken = new Set();                 // преграды, которые сейчас разбиты и потом соберутся снова
 function obstacleColor(o) {
@@ -350,19 +357,34 @@ function obstacleColor(o) {
   o.mesh && o.mesh.traverse((m) => { if (m.isMesh && m.material && m.material.color && c === 0xff3d6e) c = m.material.color.getHex(); });
   return c;
 }
+// заранее делим каждую разбиваемую преграду на куски с массами (см. debris.js)
+const FRAG = { gate: [30, DENSITY.wall], half: [22, DENSITY.wall], bar: [16, DENSITY.bar], rocks: [0, DENSITY.rock] };
+for (const o of breakable) {
+  const [n, dens] = FRAG[o.kind];
+  o.frags = fracture(o.mesh, { pieces: n || 4 * (o.rocks ? o.rocks.length : 3), density: dens });
+}
 /** Преграда рассыпалась: прячем её, пускаем куски, через CRASH.regrow она соберётся. rider — кто врезался. */
 function shatter(routeIdx, idx, hx, hy, rider) {
   const track = course.routes[routeIdx] || course.routes[0], o = track && track.obstacles[idx];
   if (!o) return;
   if (!((o.brokenTill || 0) > raceT)) o.brokenTill = raceT + CRASH.regrow;
-  if (o.mesh) { debris.obstacle(track, o, raceT, hx, hy, rider ? rider.p.v : def.vmax * 0.6, obstacleColor(o)); o.mesh.visible = false; broken.add(o); }
+  if (o.mesh && o.mesh.visible && o.frags) {
+    // импульс, который корабль отдал преграде: масса × потерянная скорость (скорость уже уменьшена в CRASH.keep раз)
+    const p = rider ? rider.p : null, keep = (p && p.up ? p.up.keep : CRASH.keep), v = p ? p.v / keep : def.vmax * 0.6, M = SHIP_MASS * (p && p.mass || 1);
+    const dv = v * (1 - keep);
+    debris.burst(track, o.s, o.mesh, o.frags, { H: [o.s, hx, hy], J: [M * dv, M * (p ? p.vx : 0) * 0.3, M * (p ? p.vy : 0) * 0.3], spread: 1.8, radial: 0.35, vcap: v * (1 + CRASH.bounce) });   // лёгкий кусок отскакивает от тяжёлого корабля до (1+e)·v
+    o.mesh.visible = false;
+    broken.add(o);
+  }
   if (rider && !rider.isMe && !rider.skill) rider.p.ghost = CRASH.ghost;   // чужой: мигает у нас тоже
 }
-/** Корабли задели друг друга: оба мигают, от каждого летят осколки. */
+/** Корабли задели друг друга: оба мигают, от каждого откалываются куски его корпуса — по импульсу удара. */
 function crashShips(A, B) {
-  bump(A.p, B.p, !!(A.isMe || A.skill), !!(B.isMe || B.skill));
-  debris.ship(routeOf(course, A.p), A.p, new THREE.Color(A.color).getHex());
-  debris.ship(routeOf(course, B.p), B.p, new THREE.Color(B.color).getHex());
+  const va = [A.p.v, A.p.vx, A.p.vy], vb = [B.p.v, B.p.vx, B.p.vy];
+  const { nx, ny, ns, J } = bump(A.p, B.p, !!(A.isMe || A.skill), !!(B.isMe || B.skill));
+  const H = [(A.p.s + B.p.s) / 2, (A.p.x + B.p.x) / 2, (A.p.y + B.p.y) / 2], Jc = J * SHIP_MASS * 0.5;
+  A.chip(H, va, [Jc * ns, Jc * nx, Jc * ny]);
+  B.chip(H, vb, [-Jc * ns, -Jc * nx, -Jc * ny]);
   if (A.isMe || B.isMe) {
     const other = A.isMe ? B : A;
     audio.sfx('hurt', 0.7); audio.sfx('hit');
@@ -407,12 +429,12 @@ async function ensureHero(hero) {
 }
 /** Гонщик: треугольный корабль, выбранный в профиле, в цвете игрока; из сопел бьют реактивные струи. */
 class Rider {
-  constructor({ id, color, name, hero, tint, ship, kit = {}, isMe, racer, skill }) {
+  constructor({ id, color, name, hero, tint, look = '', ship, kit = {}, isMe, racer, skill }) {
     const badge = itemById(kit.badge);
     if (badge && !isMe) name = `${name} ${badge.icon}`;          // значок-ачивка рядом с именем
     this.id = id; this.color = color; this.name = name; this.isMe = isMe; this.emoji = name; this.ship = ship; this.kit = kit;
     this.p = racer; this.skill = skill;
-    this.r = new Runner(scene, { color, name: isMe ? '' : name, me: isMe, hero: loaded.has(hero) || hero === 'ghost' ? hero : 'maskot', tint });
+    this.r = new Runner(scene, { color, name: isMe ? '' : name, me: isMe, hero: loaded.has(hero) || (HEROES[hero] && !HEROES[hero].url) ? hero : 'maskot', tint, look });
     const r = this.r;
     r.ring.visible = false;
     r.mixer.stopAllAction();
@@ -425,10 +447,24 @@ class Rider {
     body.traverse((m) => { if (m.material && !Array.isArray(m.material)) m.material = m.material.clone(); });
     this.body = body;
     this.ghostOn = false;
+    // масса по размеру модели (крупный корабль тяжелее) и заранее нарезанные куски корпуса
+    const size = new THREE.Box3().setFromObject(body).getSize(new THREE.Vector3());
+    racer.mass = Math.min(1.8, Math.max(0.6, Math.cbrt(size.x * size.y * size.z) / 2.4));
+    this.frags = fracture(body, { pieces: 24, density: DENSITY.ship, skip: (m) => m.material.blending === THREE.AdditiveBlending });
     this.roll = 0; this.pitch = 0; this.yaw = 0;
     this.px = 0; this.py = 0; this.pz = 0;
     // чужой: цель из снимка
     this.net = null;
+  }
+
+  /** От корпуса откалываются куски, ближайшие к точке удара H; v — скорость до удара, J — импульс, который получил корабль. */
+  chip(H, v, J) {
+    const track = routeOf(course, this.p);
+    this.r.root.updateMatrixWorld(true);
+    const me = this.r.root.getWorldPosition(new THREE.Vector3()), dir = worldDir(track, this.p.s, H[1] - this.p.x, H[2] - this.p.y, H[0] - this.p.s);
+    const near = this.frags.map((f) => [f, f.c.clone().applyMatrix4(f.src.matrixWorld).sub(me).dot(dir)]);
+    near.sort((a, b) => b[1] - a[1]);   // куски со стороны удара
+    debris.burst(track, this.p.s, this.r.root, near.slice(0, 10).map((x) => x[0]), { V: v, H, J, spread: 1.6, radial: 1.2, vcap: 30 });
   }
 
   /** Призрак: полупрозрачный и мигает, пока не исчезнут осколки. */
@@ -507,7 +543,9 @@ $('load-bar').style.width = '100%';
 
 function addMe() {
   const lane = ROOM ? Math.max(0, room.players.findIndex((p) => p.id === myId)) : 0;
-  const rider = new Rider({ id: myId, color: profile.color, name: `${profile.emoji} ${profile.name || 'Ты'}`, hero: profile.hero, tint: profile.tint, ship: profile.ship, kit: profile.kit, isMe: true, racer: newRacer(lane) });
+  const rider = new Rider({ id: myId, color: profile.color, name: `${profile.emoji} ${profile.name || 'Ты'}`, hero: profile.hero, tint: profile.tint, look: profile.look, ship: profile.ship, kit: profile.kit, isMe: true, racer: newRacer(lane) });
+  rider.p.up = upgradeStats(points.upgrades());   // улучшения из мастерской — только на свой корабль
+  rider.p.ammo = rider.p.up.ammo;                  // заряды пушки на эту гонку
   riders.set(myId, rider);
   mine = rider;
 }
@@ -533,7 +571,7 @@ function syncRoster() {
     if (p.id === myId) continue;
     if (!riders.has(p.id)) {
       const lane = room.players.indexOf(p);
-      const rider = new Rider({ id: p.id, color: p.color, name: `${p.emoji} ${p.name}`, hero: p.hero, tint: p.tint, ship: p.ship, kit: parseKit(p.kit), racer: newRacer(lane) });
+      const rider = new Rider({ id: p.id, color: p.color, name: `${p.emoji} ${p.name}`, hero: p.hero, tint: p.tint, look: p.look, ship: p.ship, kit: parseKit(p.kit), racer: newRacer(lane) });
       rider.net = { s: rider.p.s, x: rider.p.x, y: rider.p.y, v: 0 };
       riders.set(p.id, rider);
     }
@@ -569,9 +607,11 @@ function spark(sh, color) {
   sparks.push(m);
 }
 function shoot(rider) {
-  if (replay) return false;              // в повторе выстрелы только из записи
+  if (replay || state !== 'go') return false;   // в повторе выстрелы только из записи
+  if (rider.isMe && !(rider.p.ammo > 0)) return false;   // стрелять можно только купленными зарядами
   const sh = fire(rider.p, rider.id);
   if (!sh) return false;
+  if (rider.isMe) { rider.p.ammo--; fireUi(); }
   sh.id = `${myId}.${++shotSeq}`;
   seenShots.add(sh.id);
   spawnShot(sh, rider.color);
@@ -693,7 +733,16 @@ addEventListener('blur', () => keys.clear());
   z.addEventListener('pointerdown', (e) => { e.preventDefault(); z.setPointerCapture(e.pointerId); set(true); });
   for (const n of ['pointerup', 'pointercancel', 'lostpointercapture']) z.addEventListener(n, () => set(false));
 }
-// стрельбы и бомб в гонке больше нет (1.13.0): вместо них на трассах свои вентиляторы
+// пушка — покупное улучшение (src/upgrades.js): кнопка видна, только если в этой гонке есть заряды. Клавиша F.
+function fireUi() {
+  const f = $('fire'), n = mine && !replay ? mine.p.ammo || 0 : 0;
+  f.hidden = !(mine && mine.p.up && mine.p.up.ammo > 0) || !!replay;
+  f.querySelector('small').textContent = `${n} из ${mine?.p.up?.ammo || 0}`;
+  f.classList.toggle('cool', n <= 0 || (mine.p.gun || 0) > 0);
+}
+$('fire').addEventListener('pointerdown', (e) => { e.preventDefault(); e.stopPropagation(); if (mine) shoot(mine); });
+addEventListener('keydown', (e) => { if (e.code === 'KeyF' && !e.repeat && mine) shoot(mine); });
+fireUi();
 const input = { x: 0, y: 0, brake: false };
 function readInput() {
   input.x = (keys.has('KeyD') || keys.has('ArrowRight') ? 1 : 0) - (keys.has('KeyA') || keys.has('ArrowLeft') ? 1 : 0);
@@ -905,6 +954,7 @@ function showFinish() {
   if (state === 'done') return;
   state = 'done';
   const place = finished.findIndex((f) => f.id === myId) + 1;
+  if (!replay && place > 0) { const got = points.raceReward(place); if (got) setTimeout(() => toast(`⭐ +${got} за гонку — трать в мастерской корабля`, 2600), 900); }
   if (RALLY) { rallyStep(place); return; }
   const stars = place === 1 ? 3 : place === 2 ? 2 : 1;
   if (!ROOM && !def.custom) {
@@ -1150,6 +1200,7 @@ function tick() {
   $('speed-num').textContent = Math.round(sp.v * 10);
   $('speed-fill').style.width = `${Math.min(100, (sp.v / def.vmax) * 100)}%`;
   $('drift-chip').hidden = !(sp.slip > 0.42 && state === 'go');
+  if (mine && mine.p.up && mine.p.up.ammo) $('fire').classList.toggle('cool', !(mine.p.ammo > 0) || (mine.p.gun || 0) > 0);
   $('clock').textContent = replay ? fmt(playT) : state === 'go' || state === 'done' ? fmt(mine.p.fin || raceT) : '0:00';
   const order = [...riders.values()].sort((a, b) => {
     const fa = finished.findIndex((x) => x.id === a.id), fb = finished.findIndex((x) => x.id === b.id);

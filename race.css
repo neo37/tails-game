@@ -23,6 +23,7 @@ body { touch-action: none; user-select: none; -webkit-user-select: none; }
 #fire { position: fixed; overflow: visible; z-index: 6; right: calc(18px + env(safe-area-inset-right)); bottom: calc(96px + env(safe-area-inset-bottom)); width: 78px; height: 78px; border-radius: 50%;
   border: 3px solid #fff; background: radial-gradient(circle at 40% 35%, #ff8a6b, #d0302a); color: #fff; font: 800 26px/1 var(--font); display: grid; place-items: center; align-content: center; gap: 1px; touch-action: none; cursor: pointer; box-shadow: 0 6px 18px #0008; }
 #fire small { font-size: 12px; }
+#fire[hidden] { display: none; }
 #fire.cool { filter: grayscale(.7) brightness(.75); }
 #fire .bomb { position: absolute; top: -6px; right: -6px; font-size: 22px; font-style: normal; display: none; filter: drop-shadow(0 2px 2px #000a); }
 #fire.has-bomb .bomb { display: block; }

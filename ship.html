@@ -17,6 +17,20 @@
   .items button.locked { opacity: .8; }
   .items button .price { color: var(--mimosa); }
   .items button.cant .price { color: #ff9a8a; }
+  .upgs { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 6px; }
+  .upg { display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 2px 8px; padding: 8px 10px; border-radius: 12px; border: 2px solid #ffffff26; background: #ffffff10; color: #fff; font: 700 12px var(--font); text-align: left; cursor: pointer; }
+  .upg b { grid-row: span 2; font-size: 24px; line-height: 1; }
+  .upg .n { font-size: 14px; }
+  .upg .d { display: flex; gap: 3px; }
+  .upg .d i { width: 14px; height: 6px; border-radius: 3px; background: #ffffff30; }
+  .upg .d i.on { background: var(--mimosa); }
+  .upg .w, .upg .now, .upg .price { grid-column: 1 / -1; }
+  .upg .w { font-weight: 500; opacity: .75; font-size: 11px; }
+  .upg .now { color: #9be37a; }
+  .upg .price { color: var(--mimosa); }
+  .upg.cant .price { color: #ff9a8a; }
+  .upg.max { border-color: #9be37a66; }
+  .upg.pricey { border-color: #ff8a6b88; background: #ff8a6b18; }
   .wallet { display: flex; align-items: center; gap: 10px; font-weight: 800; }
   .ad-btn { padding: 8px 12px; border-radius: 999px; border: 2px solid #8fd0ff; background: #06192bcc; color: #fff; font: 800 13px var(--font); cursor: pointer; }
   .ad-btn:disabled { opacity: .55; }

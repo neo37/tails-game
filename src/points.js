@@ -5,6 +5,7 @@
  */
 import { analyze, BLOCKS, T, xyzOf } from './race-design.js';
 import { itemById } from './shop.js';
+import { nextPrice, maxLevel, upgradeById } from './upgrades.js';
 export { SHOP, SLOTS, itemById, kitString, parseKit } from './shop.js';
 
 const KEY = 'tg.points';
@@ -25,7 +26,11 @@ export const TASKS = [
   { id: 'routes4', icon: '🧭', name: 'Четыре разных пути до финиша', pts: 30, check: (a) => a.ok && a.routes.length >= 4 },
 ];
 export const MINUTE_PTS = 1, MINUTES_PER_DAY = 30;
-export const AD_PTS = 10, ADS_PER_DAY = 5;          // реклама с наградой (src/ads.js), только в приложении
+export const AD_PTS = 10, ADS_PER_DAY = 5;
+/** Гонка: за 1-е место 5 ⭐, 2-е 3, 3-е 2, дальше 1; не больше RACE_DAY в день (баланс — src/upgrades.js). */
+export const RACE_PTS = [5, 3, 2], RACE_DAY = 30;
+/** Примеры на сложение и вычитание (src/math-earn.js): 1 ⭐ за верный ответ, не больше MATH_DAY в день. ИИ-трасса стоит AI_TRACK_PRICE. */
+export const MATH_PTS = 1, MATH_DAY = 60, AI_TRACK_PRICE = 30;          // реклама с наградой (src/ads.js), только в приложении
 
 export const points = {
   state: load,
@@ -65,6 +70,47 @@ export const points = {
     s.ads[day]++; s.balance += AD_PTS; s.earned += AD_PTS;
     store(s);
     return AD_PTS;
+  },
+  /** Финиш гонки: баллы за место, с дневным пределом. Возвращает, сколько начислено. */
+  raceReward(place) {
+    const s = load(), day = new Date().toISOString().slice(0, 10);
+    s.races = { [day]: (s.races || {})[day] || 0 };
+    const got = Math.min(RACE_PTS[place - 1] || 1, RACE_DAY - s.races[day]);
+    if (got <= 0) return 0;
+    s.races[day] += got; s.balance += got; s.earned += got;
+    store(s);
+    return got;
+  },
+  /** Верный ответ в примерах: +1 ⭐, пока не набран дневной предел. */
+  mathReward() {
+    const s = load(), day = new Date().toISOString().slice(0, 10);
+    s.math = { [day]: (s.math || {})[day] || 0 };
+    if (s.math[day] >= MATH_DAY) return 0;
+    s.math[day] += MATH_PTS; s.balance += MATH_PTS; s.earned += MATH_PTS;
+    store(s);
+    return MATH_PTS;
+  },
+  mathToday: () => (load().math || {})[new Date().toISOString().slice(0, 10)] || 0,
+  /** Потратить баллы (ИИ-трасса). false — не хватает. */
+  spend(n) {
+    const s = load();
+    if (s.balance < n) return false;
+    s.balance -= n;
+    store(s);
+    return true;
+  },
+  racesToday: () => (load().races || {})[new Date().toISOString().slice(0, 10)] || 0,
+  /** Уровни улучшений корабля { engine: 2, … } (src/upgrades.js). */
+  upgrades: () => ({ ...(load().upg || {}) }),
+  /** Следующий уровень улучшения: хватает баллов — списываем. */
+  buyUpgrade(id) {
+    const s = load(), lv = (s.upg || {})[id] || 0;
+    if (!upgradeById(id) || lv >= maxLevel(id)) return false;
+    const price = nextPrice(id, lv);
+    if (s.balance < price) return false;
+    s.balance -= price; s.upg = { ...(s.upg || {}), [id]: lv + 1 };
+    store(s);
+    return true;
   },
   /** Купить ачивку: хватает баллов — списываем и она твоя навсегда. */
   buy(id) {

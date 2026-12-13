@@ -194,3 +194,30 @@ input.code { text-transform: uppercase; letter-spacing: 5px; width: 6.6em; flex:
   .choices .choice { min-height: 148px; }
   .choice .badge { left: auto; right: 8px; }
 }
+
+/* 1.18: героев больше — по 4 в ряд; конструктор своего героя — панель поверх выбора */
+.heroes { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+.heroes button { min-height: clamp(32px, 8vh, 54px); gap: 4px; font-size: clamp(11px, 2.2vh, 14px); padding: 2px 4px; flex-direction: column; line-height: 1.1; }
+.heroes button b { font-size: clamp(16px, 3.6vh, 22px); }
+.choose { position: relative; }
+#maker-open { align-self: flex-start; }
+.maker { position: absolute; inset: 0; z-index: 5; overflow: auto; padding: clamp(8px, 1.8vh, 16px); border-radius: 18px;
+  background: #0b2a40f2; display: flex; flex-direction: column; gap: 8px; }
+.maker[hidden] { display: none; }
+.maker-top { display: flex; align-items: center; gap: 8px; position: sticky; top: -16px; background: #0b2a40; padding: 4px 0; z-index: 1; }
+.maker-top b { flex: 1; font-size: 16px; }
+.maker .row { display: grid; gap: 4px; font-size: 13px; color: #b8d2e0; }
+.maker .opts { display: flex; flex-wrap: wrap; gap: 5px; }
+.maker .opts button { border-radius: 12px; border: 2px solid #ffffff26; background: #ffffff10; color: #fff; padding: 6px 10px; font: inherit; font-size: 13px; }
+.maker .opts button.on { border-color: var(--mimosa); background: #ffd44726; }
+.maker .opts button.sw { width: 32px; height: 32px; padding: 0; border-radius: 50%; }
+.maker .opts button.sw.on { border-color: #fff; box-shadow: 0 0 0 2px var(--mimosa); }
+.maker .opts button.sw.same { background: conic-gradient(#fff3, #fff1) !important; font-size: 11px; }
+
+
+/* профиль: заработать ⭐ */
+.field.earn { padding: 10px 12px; border-radius: 14px; background: #ffd44714; border: 2px solid #ffd44740; }
+.earn-bal { float: right; font-weight: 800; color: var(--mimosa, #ffd447); }
+.earn-row { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 2px; }
+.earn-row .pill { font-size: 14px; text-decoration: none; }
+.field.earn small { opacity: .7; }

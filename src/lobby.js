@@ -4,7 +4,7 @@
 import { MAPS, resolveLevel } from './levels.js';
 import { Net, me, saveMe, COLORS, EMOJIS } from './net.js';
 import { myLevels, decode, analyze } from './custom.js';
-import { myRaces, decode as decodeTrack, analyze as analyzeTrack, trackName } from './race-design.js';
+import { myRaces, decode as decodeTrack, analyze as analyzeTrack, trackName, EXAMPLES, encode as encodeTrack } from './race-design.js';
 import { EXPERIMENTAL } from './flags.js';
 
 const $ = (id) => document.getElementById(id);
@@ -25,9 +25,11 @@ const okTrack = (code) => { const d = decodeTrack(code); return d && analyzeTrac
 const fromTrack = qs.get('map') === 'track' && qs.get('code') && okTrack(qs.get('code')) ? qs.get('code') : null;
 const tracks = [...(fromTrack ? [{ code: fromTrack, name: `${trackName(decodeTrack(fromTrack))} (из конструктора)` }] : []),
   ...myRaces.list().filter((x) => x.code !== fromTrack && okTrack(x.code)).map((x) => ({ code: x.code, name: trackName(decodeTrack(x.code)) }))];
+// примеры из конструктора (спирали и др.) — после своих, без повторов; самые новые сверху
+for (const d of [...EXAMPLES].reverse()) { const code = encodeTrack(d); if (!tracks.some((x) => x.code === code)) tracks.push({ code, name: `⭐ ${trackName(d)}` }); }
 $('map').innerHTML = Object.values(MAPS).filter((m) => !m.hidden || EXPERIMENTAL).map((m) => `<option value="${m.id}">${m.emoji} ${m.name}</option>`).join('')
   + (my.length || fromEditor ? '<option value="custom">🛠 Мои уровни</option>' : '')
-  + (tracks.length ? '<option value="track">🧱 Мои трассы</option>' : '');
+  + '<option value="track">🧱 Трассы из конструктора</option>';
 function fillLevels() {
   const m = $('map').value;
   if (m === 'track') {

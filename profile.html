@@ -26,11 +26,19 @@
       <div class="ships"><span>🚀 Корабль<br>в гонке</span><div id="ships"></div><a class="pill" href="ship.html" style="font-size:12px;padding:4px 8px">🛠 Мастерская</a></div></div>
     <div class="choose">
       <div class="heroes" id="heroes"></div>
+      <button type="button" class="pill" id="maker-open" hidden>✏️ Собрать своего героя</button>
+      <div class="maker" id="maker" hidden>
+        <div class="maker-top"><b>🎨 Мой герой</b><button type="button" class="pill" id="maker-dice" title="Случайный">🎲 Случайный</button><button type="button" class="pill" id="maker-done">✓ Готово</button></div>
+        <div id="maker-parts"></div>
+      </div>
       <div class="field">Цвет персонажа<div class="swatches" id="tints"></div></div>
       <div class="field">Имя в командной игре
         <div class="nick"><select id="nick-a" aria-label="Какой"></select><select id="nick-w" aria-label="Кто"></select><button type="button" id="nick-dice" title="Случайное имя" aria-label="Случайное имя">🎲</button></div></div>
       <div class="field">Цвет кольца и значок в команде<div class="swatches" id="colors"></div></div>
       <div class="swatches" id="emojis"></div>
+      <div class="field earn">⭐ Заработать звёзды <span id="earn-bal" class="earn-bal"></span>
+        <div class="earn-row"><button type="button" class="pill" id="math-open">🧮 Примерами: + и −</button><a class="pill" href="race-editor.html?quest=1">🏆 Заданиями в редакторе</a></div>
+        <small id="earn-day"></small></div>
     </div>
   </div>
 </main>
