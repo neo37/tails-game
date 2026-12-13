@@ -8,10 +8,13 @@ import * as THREE from 'three';
 import { Joystick } from './runner.js';
 import { me as myProfile, apiBase } from './net.js';
 import { makeShip, addFlames } from './ships.js';
+import { parseKit } from './shop.js';
 import { decode, trackName, DIFFS, EXAMPLES, encode, myRaces } from './race-design.js';
 import { TUBE_R } from './race-sim.js';
 import { FLY, WORLD_R, GATE_R, layout, newPilot, stepPilot, nearest, len, dot, norm, cross, PORTAL_POS, PORTAL_R, portalHit, teleport, teleportPrice } from './world-sim.js';
 import { points } from './points.js';
+import { materials, CLOUD_POS, CHUNK_LIST, CHUNKS, MAGNET_R, CLOUD_R, MATS } from './materials.js';
+import { audio } from './audio.js';
 
 const $ = (id) => document.getElementById(id);
 const qs = new URLSearchParams(location.search);
@@ -172,6 +175,83 @@ const portalNodes = PORTAL_POS.map((p) => {
   scene.add(node);
   return node;
 });
+/* ── облака хлама: куски железа и кристаллов (src/materials.js). Один InstancedMesh на тип, взятые — с нулевым масштабом ── */
+const chunkGeo = { iron: new THREE.DodecahedronGeometry(7, 0), crystal: new THREE.OctahedronGeometry(8, 0) };
+const chunkMat = {
+  iron: new THREE.MeshStandardMaterial({ color: 0x9aa4b4, metalness: 0.7, roughness: 0.45, emissive: 0x1c2230 }),
+  crystal: new THREE.MeshStandardMaterial({ color: 0x6ff4ff, emissive: 0x2fb8ff, emissiveIntensity: 0.9, roughness: 0.2 }),
+};
+const chunkSlot = [];                                   // [облако][кусок] → [тип, индекс в его InstancedMesh]
+const chunkMesh = {};
+{
+  const count = { iron: 0, crystal: 0 };
+  for (const list of CHUNK_LIST) for (const ch of list) count[ch.type]++;
+  for (const k of Object.keys(count)) {
+    chunkMesh[k] = new THREE.InstancedMesh(chunkGeo[k], chunkMat[k], count[k]);
+    chunkMesh[k].frustumCulled = false;
+    scene.add(chunkMesh[k]);
+  }
+  const used = { iron: 0, crystal: 0 }, masks = materials.masks(), o = new THREE.Object3D();
+  CHUNK_LIST.forEach((list, c) => {
+    chunkSlot[c] = list.map((ch, i) => {
+      const n = used[ch.type]++;
+      o.position.set(...ch.pos);
+      o.rotation.set(ch.spin * 3, ch.spin * 5, ch.spin * 7);
+      o.scale.setScalar((masks[c] >>> i) & 1 ? 0 : 1);
+      o.updateMatrix();
+      chunkMesh[ch.type].setMatrixAt(n, o.matrix);
+      return [ch.type, n];
+    });
+  });
+  // туманная подсветка облака: видно издалека, куда лететь за хламом
+  const cloudGlow = new THREE.SpriteMaterial({ map: blobTex, color: 0x8fa6c8, transparent: true, opacity: 0.35, depthWrite: false, blending: THREE.AdditiveBlending });
+  for (const p of CLOUD_POS) { const sp = new THREE.Sprite(cloudGlow); sp.position.set(...p); sp.scale.setScalar(CLOUD_R * 3.2); scene.add(sp); }
+}
+const _hide = new THREE.Matrix4().makeScale(0, 0, 0);
+function hideChunk(c, i) {
+  const [type, n] = chunkSlot[c][i];
+  chunkMesh[type].setMatrixAt(n, _hide);
+  chunkMesh[type].instanceMatrix.needsUpdate = true;
+}
+/* облако снова полное — возвращаем куски (раз в несколько секунд, по маскам из памяти) */
+let refillAt = 0;
+function refillClouds() {
+  const masks = materials.masks(), o = new THREE.Object3D();
+  CHUNK_LIST.forEach((list, c) => list.forEach((ch, i) => {
+    if ((masks[c] >>> i) & 1) return;
+    const [type, n] = chunkSlot[c][i];
+    chunkMesh[type].getMatrixAt(n, _m4);
+    if (_m4.elements[0] !== 0) return;
+    o.position.set(...ch.pos); o.rotation.set(ch.spin * 3, ch.spin * 5, ch.spin * 7); o.scale.setScalar(1); o.updateMatrix();
+    chunkMesh[type].setMatrixAt(n, o.matrix);
+    chunkMesh[type].instanceMatrix.needsUpdate = true;
+  }));
+}
+/* сбор: куски ближе MAGNET_R к кораблю; проверяем только облака рядом */
+const matBox = $('mats');
+function showMats(pulse) {
+  const m = materials.stock();
+  matBox.innerHTML = MATS.map((x) => `<span>${x.icon}<b>${m[x.id]}</b></span>`).join('');
+  if (pulse) { matBox.classList.remove('pulse'); void matBox.offsetWidth; matBox.classList.add('pulse'); }
+}
+let pickSound = 0;
+function collect(dt) {
+  pickSound = Math.max(0, pickSound - dt);
+  const reach = CLOUD_R + MAGNET_R + 10;
+  let got = 0;
+  for (let c = 0; c < CLOUD_POS.length; c++) {
+    const q = CLOUD_POS[c];
+    if (Math.abs(q[0] - pilot.p[0]) > reach || Math.abs(q[1] - pilot.p[1]) > reach || Math.abs(q[2] - pilot.p[2]) > reach) continue;
+    CHUNK_LIST[c].forEach((ch, i) => {
+      const d = len([ch.pos[0] - pilot.p[0], ch.pos[1] - pilot.p[1], ch.pos[2] - pilot.p[2]]);
+      if (d < MAGNET_R && materials.pick(c, i)) { hideChunk(c, i); got++; }
+    });
+  }
+  if (got) {
+    showMats(true);
+    if (pickSound <= 0) { audio.sfx('pop'); pickSound = 0.08; }
+  }
+}
 $('load-bar').style.width = '75%';
 
 /* ── свой корабль ── */
@@ -181,6 +261,82 @@ ship.scale.setScalar(1.6);
 scene.add(ship);
 
 const pilot = newPilot([0, 0, 0], [0, 0, 1]);
+
+/* ── возврат из гонки: выплёвывает из трубы трассы, с кем гонялся — вылетают рядом (race.js → sessionStorage) ── */
+const EXIT = 360;                                      // конец трубки за горловиной (70 + 220) и ещё немного
+let back = null;
+try { back = JSON.parse(sessionStorage.getItem('tg.world.back') || 'null'); sessionStorage.removeItem('tg.world.back'); } catch (e) { back = null; }
+if (back && (Date.now() - back.at > 10 * 60 * 1000 || !gates.has(back.code))) back = null;
+if (back) {
+  const g = gates.get(back.code);
+  const q = newPilot([g.pos[0] + g.nose[0] * EXIT, g.pos[1] + g.nose[1] * EXIT, g.pos[2] + g.nose[2] * EXIT], g.nose);
+  Object.assign(pilot, q, { v: FLY.vmax * 0.7 });
+  pilot.vel = pilot.nose.map((x) => x * pilot.v);
+}
+
+/* попутчики — соперники из последней гонки, летают по космосу сами (живут, пока открыта вкладка) */
+let crewList = [];
+try { crewList = JSON.parse(sessionStorage.getItem('tg.world.crew') || '[]'); } catch (e) { crewList = []; }
+if (back && Array.isArray(back.crew) && back.crew.length) crewList = back.crew.slice(0, 6);
+try { sessionStorage.setItem('tg.world.crew', JSON.stringify(crewList)); } catch (e) { /* без памяти */ }
+function nameTag(text, color) {
+  const c = document.createElement('canvas'), ctx = c.getContext('2d');
+  c.width = 256; c.height = 64;
+  ctx.font = '800 30px system-ui, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.lineWidth = 6; ctx.strokeStyle = '#030617'; ctx.strokeText(text, 128, 32);
+  ctx.fillStyle = color || '#fff'; ctx.fillText(text, 128, 32);
+  const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(c), transparent: true, depthWrite: false }));
+  sp.scale.set(36, 9, 1);
+  sp.position.y = 9;
+  return sp;
+}
+const crew = crewList.map((m, i) => {
+  const body = makeShip(m.ship, m.color, m.color, parseKit(m.kit || ''));
+  const fl = addFlames(body, m.color, parseKit(m.kit || ''));
+  body.scale.setScalar(1.6);
+  const tag = nameTag(String(m.name || '').slice(0, 18), m.color);
+  tag.scale.multiplyScalar(1 / 1.6);
+  body.add(tag);
+  scene.add(body);
+  // вылетают чуть впереди и вразлёт — камера сзади, так сразу видно, с кем гонялся
+  const side = (i % 2 ? 1 : -1) * (18 + 12 * Math.floor(i / 2)), sr = cross(pilot.nose, pilot.up);
+  const at = [0, 1, 2].map((k) => pilot.p[k] + pilot.nose[k] * (40 + 14 * i) + sr[k] * side + pilot.up[k] * (i % 3 - 1) * 6);
+  const q = newPilot(at, pilot.nose);
+  q.v = pilot.v; q.vel = q.nose.map((x) => x * q.v);
+  return { m, body, fl, q, goal: null, think: 0, seed: i * 7919 + 13, escort: back ? 12 + i * 4 : 0, side, lift: (i % 3 - 1) * 6, lead: 40 + 14 * i };
+});
+const crewRnd = (c) => { c.seed = (c.seed * 16807) % 2147483647; return c.seed / 2147483647; };
+const NO_GATES = new Map();
+/** Попутчик сам себе выбирает цель: трассу, облако хлама или портал — и рулит к ней, как джойстиком. */
+function stepCrew(c, dt) {
+  c.think -= dt;
+  let brake = false;
+  if (c.escort > 0) {
+    // сначала летят строем рядом с игроком: точка впереди-сбоку от его носа
+    c.escort -= dt;
+    const sr = cross(pilot.nose, pilot.up);
+    c.goal = [0, 1, 2].map((k) => pilot.p[k] + pilot.nose[k] * (c.lead + 60) + sr[k] * c.side + pilot.up[k] * c.lift);
+    const rel = [0, 1, 2].map((k) => c.q.p[k] - pilot.p[k]);
+    brake = dot(rel, pilot.nose) > c.lead + 30 && c.q.v > pilot.v * 0.8;      // убежал вперёд — придержать
+    if (c.escort <= 0) c.think = 0;
+  } else if (!c.goal || c.think <= 0 || len([c.goal[0] - c.q.p[0], c.goal[1] - c.q.p[1], c.goal[2] - c.q.p[2]]) < 260) {
+    const pool = crewRnd(c) < 0.5 ? CLOUD_POS : crewRnd(c) < 0.7 ? [...gates.values()].map((g) => g.pos) : PORTAL_POS;
+    const pick = pool[Math.floor(crewRnd(c) * pool.length)];
+    c.goal = pick ? [pick[0] + 120, pick[1] + 60, pick[2]] : [0, 0, 0];      // мимо центра: в воронку и портал не влетают
+    c.think = 25 + crewRnd(c) * 20;
+  }
+  const d = norm([c.goal[0] - c.q.p[0], c.goal[1] - c.q.p[1], c.goal[2] - c.q.p[2]]);
+  const sr = cross(c.q.nose, c.q.up);
+  const ahead = dot(d, c.q.nose);
+  const inp = { x: Math.max(-1, Math.min(1, dot(d, sr) * 2.5 + (ahead < 0 ? 1 : 0))), y: Math.max(-1, Math.min(1, dot(d, c.q.up) * 2.5)), brake };
+  stepPilot(c.q, inp, NO_GATES, dt);
+  const bank = c.q.bank * 0.7, cb = Math.cos(bank), sb = Math.sin(bank);
+  const right = [0, 1, 2].map((k) => c.q.right[k] * cb + c.q.up[k] * sb), up = cross(c.q.nose, right);
+  c.body.position.set(...c.q.p);
+  _m4.makeBasis(_a.set(...right), _b.set(...up), _c.set(...c.q.nose));
+  c.body.quaternion.setFromRotationMatrix(_m4);
+  c.fl.set(0.6 + (c.q.v / FLY.vmax) * 2.2);
+}
 
 /* ── ввод ── */
 const keys = new Set();
@@ -328,6 +484,11 @@ function drawMini() {
     ctx.strokeStyle = '#3a6cffaa'; ctx.lineWidth = 2;
     ctx.beginPath(); ctx.arc(cx, cy, Math.sqrt(ey) * sc, 0, 6.2832); ctx.stroke();
   }
+  ctx.fillStyle = '#8fa6c855';
+  for (const p of CLOUD_POS) {
+    const [x, y] = toS(p[0], p[2]);
+    if (Math.hypot(x - R, y - R) < R - 6) { ctx.beginPath(); ctx.arc(x, y, Math.max(3, CLOUD_R * sc), 0, 6.2832); ctx.fill(); }
+  }
   for (const gn of gateNodes) {
     const g = gn.gate, t = byCode.get(gn.code);
     let [x, y] = toS(g.pos[0], g.pos[2]);
@@ -345,6 +506,12 @@ function drawMini() {
     portalGlyph(ctx, x, y, isT ? 5.5 : 4.2, isT);
     heightMark(ctx, x, y, p[1] - pilot.p[1], 2.4);
   });
+  for (const c of crew) {
+    const [x, y] = toS(c.q.p[0], c.q.p[2]);
+    if (Math.hypot(x - R, y - R) > R - 6) continue;
+    ctx.fillStyle = c.m.color || '#fff'; ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.arc(x, y, 3.4, 0, 6.2832); ctx.fill(); ctx.stroke();
+  }
   ctx.restore();
   shipGlyph(ctx, R, R, 0, 8);
 }
@@ -362,6 +529,8 @@ function drawBig() {
   for (const f of [0.25, 0.5, 0.75]) { ctx.beginPath(); ctx.arc(cx, cy, R * f, 0, 6.2832); ctx.stroke(); }
   bigPts = [];
   const s = Math.max(4, Math.min(7, R / 60));
+  ctx.fillStyle = '#8fa6c844';
+  for (const p of CLOUD_POS) { const [x, y] = toS(p[0], p[2]); ctx.beginPath(); ctx.arc(x, y, s * 1.1, 0, 6.2832); ctx.fill(); }
   for (const gn of gateNodes) {
     const g = gn.gate, t = byCode.get(gn.code), [x, y] = toS(g.pos[0], g.pos[2]), isT = gn.code === target;
     ctx.fillStyle = dotColor(t);
@@ -389,6 +558,11 @@ function drawBig() {
     const g = tg, [tx, ty] = toS(g.pos[0], g.pos[2]);
     ctx.setLineDash([6, 6]); ctx.strokeStyle = '#ffffffaa'; ctx.lineWidth = 2;
     ctx.beginPath(); ctx.moveTo(px, py); ctx.lineTo(tx, ty); ctx.stroke(); ctx.setLineDash([]);
+  }
+  for (const c of crew) {
+    const [x, y] = toS(c.q.p[0], c.q.p[2]);
+    ctx.fillStyle = c.m.color || '#fff'; ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.arc(x, y, s * 0.8, 0, 6.2832); ctx.fill(); ctx.stroke();
   }
   shipGlyph(ctx, px, py, Math.atan2(-pilot.nose[0], pilot.nose[2]), Math.max(10, s * 2));
 }
@@ -483,9 +657,14 @@ function frame(now) {
     else if (e === 'wrap') { flash(); toast('🔄 Пролетел край — ты с другой стороны космоса!', 2400); }
   }
 
+  collect(dt);
+  for (const c of crew) stepCrew(c, dt);
+  if ((refillAt += dt) > 5) { refillAt = 0; refillClouds(); }
   if (!leaving && portalCool <= 0 && portalHit(p0, pilot.p) >= 0) {
     portalCool = 3;                                    // закрыл карту, не выбрав, — успеваешь вылететь из портала
     if (isPortal(target)) target = null;
+    const e = materials.portalReward();
+    if (e) { showMats(true); setTimeout(() => toast(`⚡ +${e} энергии — первый портал за сегодня`, 2400), 300); }
     flash();
     openMap('portal');
   }
@@ -539,10 +718,12 @@ addEventListener('resize', resize);
 resize();
 
 // ?debug — доступ к пилоту и трассам: так проверяют влёт, не подлетая к кольцу руками
-if (qs.has('debug')) window.__world = { pilot, gates, tracks, byCode, FLY, openMap, closeMap, jumpTo, PORTAL_POS, get target() { return target; } };
+if (qs.has('debug')) window.__world = { pilot, gates, tracks, byCode, FLY, openMap, closeMap, jumpTo, PORTAL_POS, crew, get target() { return target; } };
 
+showMats(false);
 $('load-bar').style.width = '100%';
 $('loading').classList.add('done');
 setTimeout(() => { $('loading').hidden = true; }, 500);
-toast(gates.size > 1 ? `В космосе ${gates.size} трасс. Лети к ближайшему кольцу!` : 'Лети к кольцу — это старт трассы!', 3400);
+if (back) toast(crew.length ? `🚀 Вылетели из трассы! С тобой летят: ${crew.map((c) => c.m.name).join(', ')}` : '🚀 Вылетели из трассы обратно в космос!', 3600);
+else toast(gates.size > 1 ? `В космосе ${gates.size} трасс. Лети к ближайшему кольцу!` : 'Лети к кольцу — это старт трассы!', 3400);
 requestAnimationFrame(frame);

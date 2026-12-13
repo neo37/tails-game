@@ -124,3 +124,9 @@
 #tp-flash { position: fixed; inset: 0; z-index: 25; pointer-events: none; opacity: 0; background: radial-gradient(circle, #ffffff 0%, #c28bff 45%, #7a3dff00 80%); }
 #tp-flash.go { animation: tp-flash 0.6s ease-out; }
 @keyframes tp-flash { from { opacity: 0.95; } to { opacity: 0; } }
+#mats { display: flex; gap: 10px; }
+#mats span { display: flex; align-items: center; gap: 3px; }
+#mats b { font-variant-numeric: tabular-nums; }
+#mats.pulse { animation: mats-pulse 0.35s ease-out; }
+@keyframes mats-pulse { from { transform: scale(1.18); } to { transform: scale(1); } }
+@media (max-width: 520px) { #mats { gap: 6px; font-size: 14px; } }

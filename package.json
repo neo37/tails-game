@@ -12,6 +12,8 @@
     "check:levels": "node tools/check-levels.mjs",
     "test:world": "node tools/world-test.mjs",
     "balance:teleport": "node tools/teleport-balance.mjs",
+    "test:materials": "node tools/materials-test.mjs",
+    "balance:materials": "node tools/materials-balance.mjs",
     "test:e2e": "node tools/e2e.mjs"
   },
   "engines": {

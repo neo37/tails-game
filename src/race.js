@@ -21,6 +21,7 @@ import { parseKit, kitString, itemById } from './shop.js';
 import { points } from './points.js';
 import { upgradeStats } from './upgrades.js';
 import { replays } from './replays.js';
+import { materials, fmtMats } from './materials.js';
 
 const $ = (id) => document.getElementById(id);
 const qs = new URLSearchParams(location.search);
@@ -955,6 +956,8 @@ function showFinish() {
   state = 'done';
   const place = finished.findIndex((f) => f.id === myId) + 1;
   if (!replay && place > 0) { const got = points.raceReward(place); if (got) setTimeout(() => toast(`⭐ +${got} за гонку — трать в мастерской корабля`, 2600), 900); }
+  if (!replay && place > 0) { const m = materials.raceReward(place); if (m) setTimeout(() => toast(`Материалы за гонку: ${fmtMats(m)}`, 2600), 3600); }
+  if (FROM_WORLD) worldReturn(place);
   if (RALLY) { rallyStep(place); return; }
   const stars = place === 1 ? 3 : place === 2 ? 2 : 1;
   if (!ROOM && !def.custom) {
@@ -976,7 +979,26 @@ function showFinish() {
     : `<a class="huge" href="race.html?level=${def.id}">🔁 Ещё раз</a>${nextOk ? `<a class="huge rose" href="race.html?level=${def.id + 1}">🚀 Следующая</a>` : ''}<a class="huge ghost" href="map.html?map=race">Трассы</a>`;
   if (recorder) $('ov-buttons').insertAdjacentHTML('beforeend', `<a class="huge ghost" href="race.html?replay=${recorder.id}${qs.has('debug') ? '&debug' : ''}" id="btn-replay">📼 Повтор</a>`);
   $('btn-replay')?.addEventListener('click', saveReplay);
+  if (FROM_WORLD) worldButtons();
   $('overlay').classList.add('show');
+}
+/* ── из открытого космоса: после финиша выплёвывает обратно к этой трассе, соперники вылетают следом ── */
+const FROM_WORLD = qs.get('from') === 'world' && !ROOM && !replay && !!qs.get('code');
+function worldReturn(place) {
+  const crew = [...riders.values()].filter((r) => !r.isMe).map((r) => ({ name: r.name, color: r.color, ship: r.ship, kit: kitString(r.kit || {}) }));
+  try { sessionStorage.setItem('tg.world.back', JSON.stringify({ code: qs.get('code'), place, crew, at: Date.now() })); } catch (e) { /* без памяти */ }
+}
+function worldButtons() {
+  let left = 6;
+  $('ov-buttons').innerHTML = `<a class="huge rose" href="world.html" id="world-go">🚀 В космос · ${left}</a><a class="huge" href="${esc(location.pathname.split('/').pop() + location.search)}">🔁 Ещё раз</a>`;
+  const t = setInterval(() => {
+    left--;
+    const a = $('world-go');
+    if (!a) { clearInterval(t); return; }
+    a.textContent = `🚀 В космос · ${left}`;
+    if (left <= 0) { clearInterval(t); radio.save?.(); location.replace('world.html'); }
+  }, 1000);
+  for (const a of $('ov-buttons').querySelectorAll('a')) if (a.id !== 'world-go') a.addEventListener('click', () => clearInterval(t));
 }
 /** Голос в командной гонке: 🎤 — 3 секунды с микрофона, слышат только игроки этой комнаты (друзья по коду). */
 function setupVoice() {
