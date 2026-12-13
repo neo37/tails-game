@@ -11,6 +11,7 @@
  * последнего снимка. Никого не осталось — комната удаляется.
  */
 import { genTrackApi } from './gen-track.js';
+import { spaceMsg, spaceLeave } from './space.js';
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -276,6 +277,7 @@ wss.on('connection', (ws, req) => {
       return;
     }
     if (!me) return;
+    if (m.t.startsWith('space-') && spaceMsg(me, m, send, log)) return;   // общий открытый космос (server/space.js)
     const r = rooms.get(me.room);
 
     switch (m.t) {
@@ -376,6 +378,7 @@ wss.on('connection', (ws, req) => {
   ws.on('close', () => {
     listeners.delete(ws);
     if (!me || me.ws !== ws) return;
+    spaceLeave(me, send);      // из космоса — сразу: место нужно следующему пилоту
     me.ws = null;
     const r = rooms.get(me.room);
     if (!r) return;

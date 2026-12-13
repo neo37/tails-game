@@ -130,3 +130,4 @@
 #mats.pulse { animation: mats-pulse 0.35s ease-out; }
 @keyframes mats-pulse { from { transform: scale(1.18); } to { transform: scale(1); } }
 @media (max-width: 520px) { #mats { gap: 6px; font-size: 14px; } }
+#pilots[hidden] { display: none; }

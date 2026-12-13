@@ -116,7 +116,7 @@ export class Net {
     const s = JSON.stringify(m);
     if (this.ws && this.ws.readyState === 1 && this.id) this.ws.send(s);
     // пока переподключаемся — действия копим (построить/подрасти не должны теряться), позицию и снимки — нет
-    else if (m.t !== 'snap' && !(m.t === 'act' && m.a && m.a.k === 'pos') && this.queue.length < 50) this.queue.push(s);
+    else if (m.t !== 'snap' && m.t !== 'space-pos' && !(m.t === 'act' && m.a && m.a.k === 'pos') && this.queue.length < 50) this.queue.push(s);
   }
 
   close() { this.closedByUs = true; try { this.ws.close(); } catch (e) { /* */ } }

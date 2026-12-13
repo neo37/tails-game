@@ -6,7 +6,7 @@
  */
 import * as THREE from 'three';
 import { Joystick } from './runner.js';
-import { me as myProfile, apiBase } from './net.js';
+import { me as myProfile, apiBase, Net } from './net.js';
 import { makeShip, addFlames } from './ships.js';
 import { parseKit } from './shop.js';
 import { decode, trackName, DIFFS, EXAMPLES, encode, myRaces } from './race-design.js';
@@ -19,6 +19,7 @@ import { audio } from './audio.js';
 const $ = (id) => document.getElementById(id);
 const qs = new URLSearchParams(location.search);
 const profile = myProfile();
+try { localStorage.setItem('tails.choice', 'world'); } catch (e) { /* без памяти */ }
 
 function toast(text, ms = 2200) {
   const el = $('toast');
@@ -338,6 +339,100 @@ function stepCrew(c, dt) {
   c.fl.set(0.6 + (c.q.v / FLY.vmax) * 2.2);
 }
 
+/* ── общий космос: до 4 пилотов в одном мире (server/space.js). Сервер старый или недоступен — летаем одни ── */
+const peers = new Map();                               // id → { m, body, fl, p, n, u, v, at, shown }
+const pilotsEl = $('pilots');
+let net = null, spaceState = 'solo', spaceMax = 4, posAt = 0;
+function showPilots() {
+  pilotsEl.hidden = spaceState !== 'in';
+  pilotsEl.textContent = `👥 ${peers.size + 1}/${spaceMax}`;
+}
+function addPeer(m) {
+  if (peers.has(m.id)) return;
+  const kit = parseKit(m.kit || '');
+  const body = makeShip(m.ship, m.color, m.color, kit);
+  const fl = addFlames(body, m.color, kit);
+  body.scale.setScalar(1.6);
+  const tag = nameTag(`${m.emoji || ''} ${String(m.name || 'Пилот').slice(0, 16)}`, m.color);
+  tag.scale.multiplyScalar(1 / 1.6);
+  body.add(tag);
+  body.visible = false;                                // покажем, когда придёт первая позиция
+  scene.add(body);
+  peers.set(m.id, { m, body, fl, p: null, n: [0, 0, 1], u: [0, 1, 0], v: 0, at: 0, shown: null });
+  showPilots();
+}
+function dropPeer(id) {
+  const q = peers.get(id);
+  if (!q) return;
+  scene.remove(q.body);
+  peers.delete(id);
+  showPilots();
+}
+async function joinSpace() {
+  if (qs.has('solo')) return;
+  try {
+    net = new Net();
+    const ok = await Promise.race([
+      net.connect({ name: profile.name || 'Игрок', color: profile.color, emoji: profile.emoji, hero: profile.hero, tint: profile.tint, look: profile.look, ship: profile.ship, kit: profile.kit }),
+      new Promise((r) => setTimeout(() => r(null), 5000)),
+    ]);
+    if (!ok) throw new Error('нет связи');
+  } catch (e) {
+    if (net) net.close();
+    net = null;
+    toast('Общий космос сейчас недоступен — летишь один', 2600);
+    return;
+  }
+  net.on('space-ok', (m) => {
+    spaceState = 'in'; spaceMax = m.max || 4;
+    for (const id of [...peers.keys()]) dropPeer(id);
+    for (const p of m.peers || []) addPeer(p);
+    showPilots();
+    if (peers.size) setTimeout(() => toast(`👥 В космосе с тобой: ${[...peers.values()].map((q) => q.m.name).join(', ')}`, 3000), 1800);
+  });
+  net.on('space-full', (m) => {
+    spaceState = 'full';
+    toast(`🚧 ${m.msg || 'Космос заполнен — загляни чуть позже'}`, 4200);
+    net.close(); net = null;
+    showPilots();
+  });
+  net.on('space-peer', (m) => { if (m.p && m.p.id !== net?.id) { addPeer(m.p); toast(`👋 В космос влетел ${m.p.name}`, 2000); } });
+  net.on('space-gone', (m) => dropPeer(m.id));
+  net.on('space-pos', (m) => {
+    const q = peers.get(m.id);
+    if (!q) return;
+    q.p = m.p; q.n = m.n; q.u = m.u; q.v = m.v; q.at = performance.now();
+  });
+  net.on('welcome', () => net && net.send({ t: 'space-in' }));     // после переподключения — снова в космос
+  net.on('down', () => { spaceState = 'solo'; for (const id of [...peers.keys()]) dropPeer(id); showPilots(); });
+  net.send({ t: 'space-in' });
+}
+/** Чужие корабли: от последней позиции летим вперёд по носу (между пакетами ~125 мс) и плавно догоняем. */
+function stepPeers(dt) {
+  const now = performance.now();
+  for (const q of peers.values()) {
+    if (!q.p) continue;
+    if (now - q.at > 6000) { q.body.visible = false; continue; }
+    const ahead = Math.min(0.5, (now - q.at) / 1000);
+    const want = [0, 1, 2].map((k) => q.p[k] + q.n[k] * q.v * ahead);
+    if (!q.shown) q.shown = [...want];
+    const k = Math.min(1, dt * 10);
+    for (let i = 0; i < 3; i++) q.shown[i] += (want[i] - q.shown[i]) * k;
+    if (len([want[0] - q.shown[0], want[1] - q.shown[1], want[2] - q.shown[2]]) > 600) q.shown = [...want];   // перелетел край мира
+    q.body.visible = true;
+    q.body.position.set(...q.shown);
+    const right = cross(q.u, q.n);
+    _m4.makeBasis(_a.set(...right), _b.set(...q.u), _c.set(...q.n));
+    q.body.quaternion.setFromRotationMatrix(_m4);
+    q.fl.set(0.6 + (q.v / FLY.vmax) * 2.2);
+  }
+  if (net && spaceState === 'in' && now - posAt > 125) {
+    posAt = now;
+    net.send({ t: 'space-pos', p: pilot.p.map((x) => Math.round(x * 10) / 10), n: pilot.nose.map((x) => +x.toFixed(4)), u: pilot.up.map((x) => +x.toFixed(4)), v: Math.round(pilot.v * 10) / 10 });
+  }
+}
+addEventListener('pagehide', () => { if (net) { net.send({ t: 'space-out' }); net.close(); } });
+
 /* ── ввод ── */
 const keys = new Set();
 addEventListener('keydown', (e) => { keys.add(e.code); if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)) e.preventDefault(); });
@@ -369,6 +464,7 @@ function enterTrack(code) {
   const t = byCode.get(code);
   toast(`Влетаем: ${t ? t.name : 'трасса'}!`);
   // скорость влёта в гонку пока не переносится: гонка начинается своим отсчётом
+  if (net) net.send({ t: 'space-out' });
   setTimeout(() => { location.href = `race.html?code=${encodeURIComponent(code)}&from=world`; }, 420);
 }
 
@@ -506,6 +602,14 @@ function drawMini() {
     portalGlyph(ctx, x, y, isT ? 5.5 : 4.2, isT);
     heightMark(ctx, x, y, p[1] - pilot.p[1], 2.4);
   });
+  for (const q of peers.values()) {
+    if (!q.shown) continue;
+    let [x, y] = toS(q.shown[0], q.shown[2]);
+    const dx = x - R, dy = y - R, dd = Math.hypot(dx, dy);
+    if (dd > R - 6) { x = R + (dx / dd) * (R - 7); y = R + (dy / dd) * (R - 7); }   // живых пилотов видно всегда — у края
+    ctx.fillStyle = q.m.color || '#fff'; ctx.strokeStyle = '#fff'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(x, y, 4.6, 0, 6.2832); ctx.fill(); ctx.stroke();
+  }
   for (const c of crew) {
     const [x, y] = toS(c.q.p[0], c.q.p[2]);
     if (Math.hypot(x - R, y - R) > R - 6) continue;
@@ -563,6 +667,15 @@ function drawBig() {
     const [x, y] = toS(c.q.p[0], c.q.p[2]);
     ctx.fillStyle = c.m.color || '#fff'; ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.5;
     ctx.beginPath(); ctx.arc(x, y, s * 0.8, 0, 6.2832); ctx.fill(); ctx.stroke();
+  }
+  for (const q of peers.values()) {
+    if (!q.shown) continue;
+    const [x, y] = toS(q.shown[0], q.shown[2]);
+    ctx.fillStyle = q.m.color || '#fff'; ctx.strokeStyle = '#fff'; ctx.lineWidth = 2.5;
+    ctx.beginPath(); ctx.arc(x, y, s * 1.2, 0, 6.2832); ctx.fill(); ctx.stroke();
+    ctx.font = `800 ${Math.round(s * 2)}px system-ui, sans-serif`; ctx.textAlign = 'center';
+    ctx.lineWidth = 3; ctx.strokeStyle = '#030617'; ctx.fillStyle = '#fff';
+    ctx.strokeText(q.m.name || '', x, y - s * 2.4); ctx.fillText(q.m.name || '', x, y - s * 2.4);
   }
   shipGlyph(ctx, px, py, Math.atan2(-pilot.nose[0], pilot.nose[2]), Math.max(10, s * 2));
 }
@@ -659,6 +772,7 @@ function frame(now) {
 
   collect(dt);
   for (const c of crew) stepCrew(c, dt);
+  stepPeers(dt);
   if ((refillAt += dt) > 5) { refillAt = 0; refillClouds(); }
   if (!leaving && portalCool <= 0 && portalHit(p0, pilot.p) >= 0) {
     portalCool = 3;                                    // закрыл карту, не выбрав, — успеваешь вылететь из портала
@@ -718,9 +832,11 @@ addEventListener('resize', resize);
 resize();
 
 // ?debug — доступ к пилоту и трассам: так проверяют влёт, не подлетая к кольцу руками
-if (qs.has('debug')) window.__world = { pilot, gates, tracks, byCode, FLY, openMap, closeMap, jumpTo, PORTAL_POS, crew, get target() { return target; } };
+if (qs.has('debug')) window.__world = { pilot, gates, tracks, byCode, FLY, openMap, closeMap, jumpTo, PORTAL_POS, crew, peers, get net() { return net; }, get spaceState() { return spaceState; }, get target() { return target; } };
 
 showMats(false);
+showPilots();
+joinSpace();
 $('load-bar').style.width = '100%';
 $('loading').classList.add('done');
 setTimeout(() => { $('loading').hidden = true; }, 500);

@@ -30,10 +30,10 @@
         <span class="name">Командная игра</span>
         <span class="about">До четырёх друзей, общий домик</span>
       </a>
-      <a class="choice world" href="world.html" id="c-world">
-        <svg class="ico" viewBox="0 0 48 48" aria-hidden="true"><circle cx="24" cy="24" r="9"/><ellipse cx="24" cy="24" rx="19" ry="7" transform="rotate(-20 24 24)"/><path d="M24 15v-5"/><path d="M38 31l4 2"/></svg>
-        <span class="name">Открытый космос</span>
-        <span class="about">Лети и влетай в трассы игроков</span>
+      <a class="choice fort" href="map.html?map=fort" id="c-fort" data-map="fort">
+        <svg class="ico" viewBox="0 0 48 48" aria-hidden="true"><path d="M24 6l15 6v10c0 10-6.5 17-15 20C15.5 39 9 32 9 22V12z"/><path d="M17 23l5 5 9-10"/></svg>
+        <span class="name">Крепости</span>
+        <span class="about" id="fort-meta">Защищай крепость башнями</span>
       </a>
       <a class="choice make" href="editor.html" id="c-editor">
         <svg class="ico" viewBox="0 0 48 48" aria-hidden="true"><path d="M10 38l3-10L31 10a4 4 0 0 1 6 0l1 1a4 4 0 0 1 0 6L20 35z"/><path d="M28 13l7 7"/><path d="M10 38h28"/></svg>
@@ -53,7 +53,16 @@ meEl.textContent = `${prof.emoji} ${prof.name || 'Мой персонаж'}`;
 meEl.style.setProperty('--c', prof.color);
 let last = 'castle';
 try { last = localStorage.getItem('tails.choice') || 'castle'; } catch (e) { /* */ }
-document.getElementById('maps').innerHTML = Object.values(MAPS).filter((m) => !m.hidden && !m.notInMenu).map((m) => {
+/* открытый космос — большой карточкой на месте Крепостей; Крепости — маленькой кнопкой справа */
+const worldCard = `<a class="choice world${last === 'world' ? ' last' : ''}" href="world.html" id="c-world" data-map="world">
+    ${last === 'world' ? '<span class="badge">в прошлый раз</span>' : ''}
+    <img src="assets/preview-world.jpg" alt="">
+    <span class="name">Открытый космос</span>
+    <span class="about">Один космос на 4 пилотов: летай и влетай в трассы</span>
+    <span class="meta">👥 вместе · 🌀 порталы</span>
+  </a>`;
+{ const f = MAPS.fort; if (f) document.getElementById('fort-meta').textContent = `${f.levels.length} уровней · ⭐ ${progress.totalStars('fort')} из ${f.levels.length * 3}`; }
+document.getElementById('maps').innerHTML = Object.values(MAPS).filter((m) => !m.hidden && !m.notInMenu && m.id !== 'fort').map((m, i) => {
   const stars = progress.totalStars(m.id), max = m.levels.length * 3;
   return `<a class="choice${m.id === last ? ' last' : ''}" href="map.html?map=${m.id}" data-map="${m.id}">
     ${m.id === last ? '<span class="badge">в прошлый раз</span>' : ''}
@@ -61,7 +70,7 @@ document.getElementById('maps').innerHTML = Object.values(MAPS).filter((m) => !m
     <span class="name">${m.name}</span>
     <span class="about">${m.about}</span>
     <span class="meta">${m.levels.length} уровней · ⭐ ${stars} из ${max}</span>
-  </a>`;
+  </a>${i === 0 ? worldCard : ''}`;
 }).join('') + (() => {
   const n = myLevels.list().length;
   return `<a class="choice mine${last === 'custom' ? ' last' : ''}" href="map.html?map=custom" id="c-mine">
