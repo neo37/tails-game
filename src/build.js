@@ -55,3 +55,26 @@ export function lootPos(g, code, i) {
 }
 /** Ключ трофея на сервере: короткий хеш кода трассы и номер. */
 export const lootKey = (code, i) => `${hash32(String(code)).toString(36)}#${i}`;
+
+/* ── разбор станций (docs/GAMEDESIGN-SPACE.md, п. 7.4): блоки трасс-станций можно снимать ⛏ ──
+   Ключ блока — 'x,y,z' в координатах редактора трассы. Гонка по трассе от этого не меняется: дырки только в космосе. */
+export const STRIP_REGROW = 6 * 60 * 60 * 1000;  // снятый блок отрастает через 6 ч
+export const STRIP_SHARE = 0.4;                  // одновременно снято не больше 40 % блоков станции
+export const STRIP_DAY = 60;                     // блоков трасс в день на одного игрока
+/** Что даёт блок трассы по его виду (id из race-design BLOCKS). Старт и финиш не снимаются. */
+export const STRIP_GIVES = {
+  path: { iron: 1 }, half: { iron: 2 }, rocks: { iron: 2 },
+  gate: { crystal: 1 }, bar: { crystal: 1, iron: 1 }, fork: { crystal: 1, iron: 1 },
+  boost: { energy: 1 }, fan: { energy: 1 }, fanb: { energy: 1 },
+};
+/** Ключ клетки станции: 'x,y,z' — три целых в поле редактора. */
+export const stripCell = (k) => { const c = String(k).split(',').map(Number); return c.length === 3 && c.every((x) => Number.isInteger(x) && x >= 0 && x < 64) ? c : null; };
+/** Починка: половина цены снятых блоков (округляя вверх). gives — список STRIP_GIVES снятых блоков. */
+export function repairCost(gives) {
+  const sum = {};
+  for (const g of gives) for (const [k, v] of Object.entries(g)) sum[k] = (sum[k] || 0) + v;
+  for (const k of Object.keys(sum)) sum[k] = Math.ceil(sum[k] / 2);
+  return sum;
+}
+/** Короткий ключ трассы для сервера (коды трасс целиком не храним): хеш кода. */
+export const trackKey = (code) => hash32(`track:${code}`).toString(36);

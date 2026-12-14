@@ -17,7 +17,7 @@ export const POOL = [
   { id: 'podium', ev: 'podium', n: 1, icon: '🥉', text: 'Финишируй в тройке в гонке из космоса', pts: 4 },
   { id: 'portal2', ev: 'portal', n: 2, icon: '🌀', text: 'Пролети через 2 портала', pts: 3 },
   { id: 'build5', ev: 'build', n: 5, icon: '🧱', text: 'Поставь 5 блоков', pts: 3 },
-  { id: 'loot2', ev: 'loot', n: 2, icon: '🏴‍☠️', text: 'Утащи 2 трофея у трасс', pts: 3 },
+  { id: 'loot2', ev: 'loot', n: 2, icon: '⛏', text: 'Разбери 2 блока чужих трасс', pts: 3 },
   { id: 'fly15k', ev: 'fly', n: 15000, icon: '🚀', text: 'Пролети 15 000 ед.', pts: 2 },
 ];
 export const PER_DAY = 3;

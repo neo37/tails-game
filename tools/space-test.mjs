@@ -50,5 +50,41 @@ check(last(ps[4], 'space-ok').blocks.length === saved.blocks.length, 'вошед
 const r = Math.min(...Array.from({ length: LOOT_PER_TRACK }, (_, i) => Math.hypot(lootOf('r2abc', i).x, lootOf('r2abc', i).y)));
 check(r > GATE_R + 20, `трофеи кольцом вне горловины (${r.toFixed(0)} > ${GATE_R})`);
 check(cellOk([0, 0, 0]) && !cellOk([1e6, 0, 0]) && CELL === 24, 'сетка 24, края мира проверяются');
+// разбор станций (п. 7.4): блоки трасс снимаются, старт/финиш нет, не больше 40 %, ключ трассы вместо кода
+{
+  const { EXAMPLES, decode, encode, BLOCKS } = await import('../src/race-design.js');
+  const { STRIP_SHARE, STRIP_GIVES, trackKey, repairCost } = await import('../src/build.js');
+  const code = encode(EXAMPLES[0]), d = decode(code), list = [...d.blocks];
+  const p = ps[2], q = ps[3];
+  inbox.get(p.ws).length = 0; inbox.get(q.ws).length = 0;
+  const W = 64, ck = (k) => [k % W, Math.floor(k / W / W), Math.floor(k / W) % W].join(',');
+  const keyStr = ([k]) => { const c = ck(k); return c; };
+  const start = list.find(([, t]) => !STRIP_GIVES[BLOCKS[t].id]);
+  const plain = list.filter(([, t]) => STRIP_GIVES[BLOCKS[t].id]);
+  check(!!start && plain.length > 10 && keyStr(plain[0]), `в примере есть старт и ${plain.length} снимаемых блоков`);
+  spaceMsg(p, { t: 'space-strip', code, k: keyStr(start) }, send);
+  check(last(p, 'space-no')?.k === 'strip', 'старт/финиш не снимаются');
+  p.buildBucket = 6;
+  spaceMsg(p, { t: 'space-strip', code, k: keyStr(plain[0]) }, send);
+  const st = last(q, 'space-stripped');
+  check(st && st.key === trackKey(code) && st.k === keyStr(plain[0]) && !JSON.stringify(st).includes(code), 'снятый блок виден всем — по ключу трассы, без кода');
+  p.buildBucket = 6;
+  spaceMsg(p, { t: 'space-strip', code, k: keyStr(plain[0]) }, send);
+  check(last(p, 'space-no')?.why === 'Этот блок уже сняли', 'один блок дважды не снять');
+  const cap = Math.floor(d.blocks.size * STRIP_SHARE);
+  let got = 1;
+  for (const b of plain.slice(1)) { p.buildBucket = 6; q.buildBucket = 6; const who = got % 2 ? q : p; const n0 = inbox.get(p.ws).filter((m) => m.t === 'space-stripped').length; spaceMsg(who, { t: 'space-strip', code, k: keyStr(b) }, send); if (inbox.get(p.ws).filter((m) => m.t === 'space-stripped').length > n0) got++; }
+  check(got === Math.min(cap, plain.length), `снять можно не больше 40 %: ${got} из ${d.blocks.size} (предел ${cap})`);
+  check(repairCost([{ iron: 1 }, { iron: 2 }, { crystal: 1 }]).iron === 2 && repairCost([{ crystal: 1 }]).crystal === 1, 'починка — половина цены, вверх');
+  spaceMsg(p, { t: 'space-in', bid: 'builder-9-xxxx' }, send);
+  const ok = last(p, 'space-ok');
+  check(ok.strips.length === 1 && ok.strips[0][0] === trackKey(code) && ok.strips[0][1].length === got, 'вошедший получает дырки станций');
+  p.buildBucket = 6;
+  spaceMsg(p, { t: 'space-repair', code }, send);
+  check(last(q, 'space-repaired')?.key === trackKey(code), 'починка видна всем');
+  await new Promise((r) => setTimeout(r, 2600));
+  const sv = JSON.parse(fs.readFileSync(path.join(dir, 'space.json'), 'utf8'));
+  check(Array.isArray(sv.strips) && sv.strips.length === 0 && !JSON.stringify(sv).includes(code), 'после починки дырок нет, код трассы не хранится');
+}
 console.log(fails ? `\n${fails} проверок не прошло` : '\nвсё в порядке');
 process.exit(fails ? 1 : 0);

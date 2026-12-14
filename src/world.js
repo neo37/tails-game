@@ -21,7 +21,7 @@ import { CANVAS } from './block-art.js';
 import { BLOCKS } from './race-design.js';
 import { fracture, DENSITY } from './debris.js';
 import { SpaceDebris } from './space-debris.js';
-import { CELL, REACH, TAKE_R, BLOCK_TYPES, MAX_BLOCKS, LOOT_PER_TRACK, cellOf, centerOf, keyOfCell, cellFromKey, lootPos, lootOf, lootKey } from './build.js';
+import { CELL, REACH, TAKE_R, BLOCK_TYPES, MAX_BLOCKS, LOOT_PER_TRACK, cellOf, centerOf, keyOfCell, cellFromKey, lootPos, lootOf, lootKey, STRIP_REGROW, STRIP_GIVES, repairCost, trackKey } from './build.js';
 
 const $ = (id) => document.getElementById(id);
 const qs = new URLSearchParams(location.search);
@@ -177,9 +177,42 @@ const stationMesh = [];
   });
 }
 const _so = new THREE.Object3D();
+/* разбор станций (п. 7.4): код трассы → Map 'x,y,z' → когда блок отрастёт (часы этого телефона) */
+const stripGone = new Map();
+const byTrackKey = new Map([...stations.keys()].map((c) => [trackKey(c), c]));   // сервер шлёт ключ трассы, а не код
+const goneOf = (id) => stripGone.get(id) || null;
+const stripWarnAt = new Map();                          // код своей трассы → когда последний раз предупреждали
+/* починка своей станции: подлетел ближе REPAIR_R — кнопка «🔧 Починить» за половину цены снятого */
+const REPAIR_R = 900;
+let repairCode = '', repairPrice = null;
+function repairUi() {
+  repairCode = ''; repairPrice = null;
+  if (spaceState === 'in') for (const [code, m] of stripGone) {
+    const st = stations.get(code), t = byCode0.get(code);
+    if (!st || !t || !t.mine || !m.size) continue;
+    const c = st.min.map((v, i) => (v + st.max[i]) / 2);
+    if (len([c[0] - pilot.p[0], c[1] - pilot.p[1], c[2] - pilot.p[2]]) > REPAIR_R + len([st.max[0] - c[0], st.max[1] - c[1], st.max[2] - c[2]])) continue;
+    repairCode = code;
+    repairPrice = repairCost([...m.keys()].map((k) => STRIP_GIVES[BLOCKS[st.cells.get(k)]?.id] || {}));
+    break;
+  }
+  const btn = $('btn-repair');
+  btn.hidden = !repairCode;
+  if (repairCode) btn.textContent = `🔧 Починить «${byCode0.get(repairCode).name}» · ${fmtCost(repairPrice)}`;
+}
+function regrowStrips() {
+  const now = Date.now();
+  let changed = false;
+  for (const [code, m] of stripGone) {
+    for (const [k, until] of m) if (now >= until) { m.delete(k); changed = true; }
+    if (!m.size) stripGone.delete(code);
+  }
+  if (changed) redrawStations();
+}
 function redrawStations() {
   stationMesh.forEach((m) => { m.count = 0; });
   for (const st of stations.values()) for (const [k, t] of st.cells) {
+    if (stripGone.get(st.id)?.has(k)) continue;
     const c = k.split(',').map(Number);
     _so.position.set(st.origin[0] + c[0] * TCELL, st.origin[1] + c[1] * TCELL, st.origin[2] + c[2] * TCELL);
     _so.updateMatrix();
@@ -423,7 +456,7 @@ function stepCrew(c, dt) {
   const ahead = dot(d, c.q.nose);
   const inp = { x: Math.max(-1, Math.min(1, dot(d, sr) * 2.5 + (ahead < 0 ? 1 : 0))), y: Math.max(-1, Math.min(1, dot(d, c.q.up) * 2.5)), brake };
   stepPilot(c.q, inp, NO_GATES, dt);
-  const h = hitAny(stations, c.q.p, SHIP_HIT_R);         // в станции попутчики не влетают: отскок и новая цель
+  const h = hitAny(stations, c.q.p, SHIP_HIT_R, goneOf);   // в станции попутчики не влетают: отскок и новая цель
   if (h) {
     for (let k = 0; k < 3; k++) c.q.p[k] += h.n[k] * (h.depth + 0.05);
     const vn = dot(c.q.vel, h.n);
@@ -492,6 +525,10 @@ async function joinSpace() {
     for (const [k, t, o] of m.blocks || []) if (cellFromKey(k) && BLOCK_TYPES[t]) world.set(k, { t, o });
     lootGone.clear();
     for (const k of m.loot || []) lootGone.add(k);
+    stripGone.clear();
+    const now = Date.now();
+    for (const [key, list] of m.strips || []) { const code = byTrackKey.get(key); if (code) stripGone.set(code, new Map(list.map(([k, ago]) => [k, now + STRIP_REGROW - ago]))); }
+    redrawStations();
     redrawBlocks(); redrawLoot();
     if (peers.size) setTimeout(() => toast(`👥 В космосе с тобой: ${[...peers.values()].map((q) => q.m.name).join(', ')}`, 3000), 1800);
   });
@@ -527,6 +564,29 @@ async function joinSpace() {
       const got = lootReward(m.key);
       if (got) { materials.add(got); showMats(true); toast(`🏴‍☠️ Утащил трофей у трассы! +${fmtCost(got)}`, 2400); audio.sfx('pop'); quest('loot'); }
     }
+  });
+  net.on('space-stripped', (m) => {
+    const code = byTrackKey.get(m.key);
+    if (!code) return;                                 // эта трасса у нас не на участке
+    const now = Date.now(), list = stripGone.get(code) || new Map();
+    list.set(m.k, now + STRIP_REGROW); stripGone.set(code, list);
+    redrawStations();
+    const b = BLOCKS[m.ty], t = byCode0.get(code);
+    if (m.byTag === myTag && b) {
+      const got = STRIP_GIVES[b.id] || {};
+      materials.add(got); showMats(true); audio.sfx('pop'); quest('loot');
+      toast(`⛏ Разобрал «${b.name}» у трассы: +${fmtCost(got)}`, 1800);
+    } else if (t && t.mine && now - (stripWarnAt.get(code) || 0) > 20000) {
+      stripWarnAt.set(code, now);
+      toast(`😱 ${m.byName} разбирает твою трассу «${t.name}»! Подлети и почини 🔧`, 3200);
+    }
+  });
+  net.on('space-repaired', (m) => {
+    const code = byTrackKey.get(m.key);
+    if (!code) return;
+    stripGone.delete(code); redrawStations();
+    const t = byCode0.get(code);
+    if (m.byTag !== myTag && t && t.mine) toast(`🔧 ${m.byName} починил твою трассу «${t.name}»`, 2600);
   });
   net.on('space-no', (m) => {
     if (m.k === 'put' && BLOCK_TYPES[m.ty]) { materials.add(BLOCK_TYPES[m.ty].cost); showMats(false); }
@@ -610,7 +670,8 @@ const lootMesh = BLOCK_TYPES.map((_, t) => {
   return m;
 });
 const lootList = [];                                    // { code, i, key, pos, t }
-for (const gn of gateNodes) for (let i = 0; i < LOOT_PER_TRACK; i++) {
+const LOOT_ON = false;                                  // трофеи у старта заменил разбор станций (п. 7.4)
+if (LOOT_ON) for (const gn of gateNodes) for (let i = 0; i < LOOT_PER_TRACK; i++) {
   const l = lootOf(gn.code, i);
   lootList.push({ code: gn.code, i, key: lootKey(gn.code, i), pos: lootPos(gn.gate, gn.code, i), t: BLOCK_TYPES.findIndex((b) => b.id === l.type) });
 }
@@ -662,8 +723,19 @@ function updateAim() {
     const d = near(l.pos);
     if (d < best) { best = d; aimTake = { kind: 'loot', l, pos: l.pos }; }
   }
+  // блоки станций: ближайший к прицелу, кроме старта и финиша
+  for (const st of stations.values()) {
+    if (a[0] < st.min[0] - TAKE_R || a[1] < st.min[1] - TAKE_R || a[2] < st.min[2] - TAKE_R || a[0] > st.max[0] + TAKE_R || a[1] > st.max[1] + TAKE_R || a[2] > st.max[2] + TAKE_R) continue;
+    const f = [0, 1, 2].map((i) => Math.round((a[i] - st.origin[i]) / TCELL)), gone = stripGone.get(st.id);
+    for (let di = -1; di <= 1; di++) for (let dj = -1; dj <= 1; dj++) for (let dk = -1; dk <= 1; dk++) {
+      const c = [f[0] + di, f[1] + dj, f[2] + dk], k = c.join(','), t = st.cells.get(k);
+      if (t === undefined || (gone && gone.has(k)) || !STRIP_GIVES[BLOCKS[t].id]) continue;
+      const pos = c.map((v, i) => st.origin[i] + v * TCELL), d = near(pos) - TCELL / 2;
+      if (d < best) { best = d; aimTake = { kind: 'strip', st, k, t, pos }; }
+    }
+  }
   takeBox.visible = !!aimTake;
-  if (aimTake) takeBox.position.set(...aimTake.pos);
+  if (aimTake) { takeBox.position.set(...aimTake.pos); takeBox.scale.setScalar(aimTake.kind === 'strip' ? TCELL / CELL : 1); }
   $('bb-take').disabled = !aimTake;
 }
 function buildBar() {
@@ -681,13 +753,18 @@ function putBlock() {
   if (!building || !aimCell || !net) return;
   const k = keyOfCell(aimCell), b = BLOCK_TYPES[buildType];
   if (world.has(k)) { toast('Тут уже стоит блок', 1200); return; }
+  if (hitAny(stations, centerOf(aimCell), CELL / 2, goneOf)) { toast('Тут станция трассы — ставь рядом', 1400); return; }
   if (!materials.spend(b.cost)) { toast(`Не хватает: нужно ${fmtCost(b.cost)}. Собирай хлам в облаках и побеждай в гонках`, 2600); return; }
   showMats(false); buildBar();
   net.send({ t: 'space-put', c: aimCell, ty: buildType });
 }
 function takeBlock() {
   if (!building || !aimTake || !net) return;
-  if (aimTake.kind === 'block') net.send({ t: 'space-take', k: aimTake.k });
+  if (aimTake.kind === 'strip') {
+    const t = byCode0.get(aimTake.st.id);
+    if (t && t.mine) { toast('Это твоя трасса — свою не разбирают', 1800); return; }
+    net.send({ t: 'space-strip', code: aimTake.st.id, k: aimTake.k });
+  } else if (aimTake.kind === 'block') net.send({ t: 'space-take', k: aimTake.k });
   else net.send({ t: 'space-loot', code: aimTake.l.code, i: aimTake.l.i });
 }
 $('btn-build').addEventListener('click', () => setBuilding(!building));
@@ -728,6 +805,16 @@ function stepBoost(dt) {
   boostBtn.firstElementChild.style.height = boostT > 0 ? '0%' : `${Math.round((boostCool / FLY.boostCool) * 100)}%`;
 }
 boostBtn.addEventListener('click', (e) => { e.stopPropagation(); boost(); });
+$('btn-repair').addEventListener('click', (e) => {
+  e.stopPropagation();
+  if (!repairCode || !net) return;
+  if (!materials.spend(repairPrice)) { toast(`Не хватает на починку: нужно ${fmtCost(repairPrice)}. Или подожди — блоки отрастут сами`, 3000); return; }
+  showMats(true);
+  net.send({ t: 'space-repair', code: repairCode });
+  toast('🔧 Станция как новая!', 1800);
+  audio.sfx('build');
+  repairCode = ''; $('btn-repair').hidden = true;
+});
 addEventListener('keydown', (e) => { if (e.code === 'KeyE' && !mapOpen) boost(); });
 function readInput() {
   let x = 0, y = 0;
@@ -797,9 +884,25 @@ function bounce(n, depth) {
   }
   return -vn;
 }
+/* блоки, которые поставили игроки, тоже твёрдые: шар против кубов CELL в соседних клетках */
+function hitBlocks(p, r) {
+  const c0 = cellOf(p), h = CELL * 0.48;
+  let best = null;
+  for (let di = -1; di <= 1; di++) for (let dj = -1; dj <= 1; dj++) for (let dk = -1; dk <= 1; dk++) {
+    const c = [c0[0] + di, c0[1] + dj, c0[2] + dk];
+    if (!world.has(keyOfCell(c))) continue;
+    const ctr = centerOf(c), q = [0, 1, 2].map((i) => Math.max(ctr[i] - h, Math.min(ctr[i] + h, p[i])));
+    const d = [p[0] - q[0], p[1] - q[1], p[2] - q[2]], l = len(d);
+    let n, depth;
+    if (l > 1e-6) { if (l >= r) continue; n = d.map((v) => v / l); depth = r - l; }
+    else { const o = [0, 1, 2].map((i) => p[i] - ctr[i]), a = o.map(Math.abs), i = a.indexOf(Math.max(...a)); n = [0, 0, 0]; n[i] = Math.sign(o[i]) || 1; depth = h - a[i] + r; }
+    if (!best || depth > best.depth) best = { n, depth };
+  }
+  return best;
+}
 function collide(dt) {
   ghostT = Math.max(0, ghostT - dt); bumpCool = Math.max(0, bumpCool - dt);
-  const h = hitAny(stations, pilot.p, SHIP_HIT_R);
+  const h = hitAny(stations, pilot.p, SHIP_HIT_R, goneOf) || hitBlocks(pilot.p, SHIP_HIT_R);
   if (h) {
     const hitP = pilot.p.map((v, i) => v - h.n[i] * SHIP_HIT_R);
     const vn = bounce(h.n, h.depth);
@@ -1146,7 +1249,7 @@ function frame(now) {
   for (const c of crew) stepCrew(c, dt);
   stepPeers(dt);
   updateAim();
-  if ((refillAt += dt) > 5) { refillAt = 0; refillClouds(); }
+  if ((refillAt += dt) > 5) { refillAt = 0; refillClouds(); regrowStrips(); repairUi(); }
   if (!leaving && portalCool <= 0 && portalHit(p0, pilot.p) >= 0) {
     portalCool = 3;                                    // закрыл карту, не выбрав, — успеваешь вылететь из портала
     quest('portal');
@@ -1206,7 +1309,7 @@ addEventListener('resize', resize);
 resize();
 
 // ?debug — доступ к пилоту и трассам: так проверяют влёт, не подлетая к кольцу руками
-if (qs.has('debug')) window.__world = { pilot, gates, stations, boost, debris, drops, get ghostT() { return ghostT; }, tracks, byCode, FLY, openMap, closeMap, jumpTo, PORTAL_POS, crew, peers, world, lootList, lootGone, setBuilding, putBlock, takeBlock, get aimTake() { return aimTake; }, get net() { return net; }, get spaceState() { return spaceState; }, get target() { return target; } };
+if (qs.has('debug')) window.__world = { pilot, gates, stations, boost, debris, drops, stripGone, takeIt: () => takeBlock(), get aimTake() { return aimTake; }, setBuild: (v) => setBuilding(v), get ghostT() { return ghostT; }, tracks, byCode, FLY, openMap, closeMap, jumpTo, PORTAL_POS, crew, peers, world, lootList, lootGone, setBuilding, putBlock, takeBlock, get aimTake() { return aimTake; }, get net() { return net; }, get spaceState() { return spaceState; }, get target() { return target; } };
 
 showMats(false);
 showQuests();

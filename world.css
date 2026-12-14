@@ -252,3 +252,13 @@ body.building #speed, body.building #brake-zone, body.building #near-card { disp
 #btn-boost i { position: absolute; left: 0; right: 0; bottom: 0; height: 0; background: #04051acc; pointer-events: none; }
 #btn-boost.on { background: radial-gradient(circle at 40% 35%, #fff59a, #ff8a1c); animation: enter-pulse 0.25s ease-in-out infinite alternate; }
 body.building #btn-boost { display: none; }
+
+/* починка своей станции: над скоростью по центру, только рядом со своей разобранной трассой */
+#btn-repair {
+  position: fixed; left: 50%; transform: translateX(-50%);
+  bottom: calc(196px + env(safe-area-inset-bottom));
+  z-index: 7; padding: 10px 18px; border-radius: 16px; border: 3px solid #fff;
+  background: #8ff09a; color: #0c3a14; font: 900 16px var(--font); box-shadow: 0 6px 20px #0008; cursor: pointer;
+  max-width: calc(100vw - 40px); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+#btn-repair[hidden] { display: none; }
