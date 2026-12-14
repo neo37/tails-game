@@ -38,7 +38,9 @@ export class SpaceBots {
   spawn() {
     const n = ++seq, seed = (hash32(`bot:${n}:${Date.now()}`) % 2147483646) + 1;
     const b = { seed, think: 0, goal: null, plan: 'fly', away: 0, race: null, tick: 0 };
-    const name = NAMES[Math.floor(rnd(b) * NAMES.length)];
+    const used = new Set(this.list.map((x) => x.name)), free = NAMES.filter((x) => !used.has(x));
+    const name = free[Math.floor(rnd(b) * free.length)] || NAMES[n % NAMES.length];   // имена у ботов не повторяются
+    b.name = name;
     b.view = { id: -n, name: `🤖 ${name}`, color: COLORS[n % COLORS.length], emoji: '🤖', ship: SHIP_IDS[n % SHIP_IDS.length], kit: '', bot: true };
     // появляется у случайного облака — чтобы не на голове у игрока
     const c = CLOUD_POS[Math.floor(rnd(b) * CLOUD_POS.length)] || [0, 0, 0];
