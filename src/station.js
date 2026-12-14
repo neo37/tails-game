@@ -52,9 +52,9 @@ export function stationOf(id, design, plot) {
 }
 
 /** Расставить трассы: Map id → станция. designOf(id) — разобранная трасса (decode). */
-export function placeStations(ids, mine, designOf) {
+export function placeStations(ids, mine, designOf, allowed = null) {
   const out = new Map();
-  for (const [id, plot] of plotsFor(ids, mine)) {
+  for (const [id, plot] of plotsFor(ids, mine, allowed)) {
     const d = designOf(id);
     if (d && d.blocks.size) out.set(id, stationOf(id, d, plot));
   }

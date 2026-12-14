@@ -41,7 +41,7 @@ const log = (...a) => { if (!process.env.QUIET) console.log(new Date().toISOStri
 const DATA_DIR = process.env.DATA_DIR || path.join(ROOT, '.data');
 const TRACKS_FILE = path.join(DATA_DIR, 'tracks.json');
 const music = musicApi(DATA_DIR, ROOT);
-spaceInit(DATA_DIR);   // общий космос: построенные блоки и утащенные трофеи (server/space.js)   // радио гонок: mp3 из админки (/admin)
+spaceInit(DATA_DIR, { catalog: () => tracks.filter((t) => !t.hidden).slice(0, 300).map((t) => t.code) });   // общий космос: построенные блоки и утащенные трофеи (server/space.js)   // радио гонок: mp3 из админки (/admin)
 const MAX_TRACKS = 2000, MAX_PUBLISH_PER_HOUR = 60, HIDE_AT = 3;
 let tracks = [];
 try { tracks = JSON.parse(fs.readFileSync(TRACKS_FILE, 'utf8')); } catch { /* каталог ещё пуст */ }

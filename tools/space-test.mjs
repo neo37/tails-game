@@ -86,5 +86,53 @@ check(cellOk([0, 0, 0]) && !cellOk([1e6, 0, 0]) && CELL === 24, 'сетка 24, 
   const sv = JSON.parse(fs.readFileSync(path.join(dir, 'space.json'), 'utf8'));
   check(Array.isArray(sv.strips) && sv.strips.length === 0 && !JSON.stringify(sv).includes(code), 'после починки дырок нет, код трассы не хранится');
 }
+// боты (п. 8.3): вместе с людьми всегда 4, пока есть хоть один человек
+{
+  for (const p of ps) spaceLeave(p, send);
+  const h = [11, 12, 13, 14].map(mk);
+  spaceMsg(h[0], { t: 'space-in', bid: 'human-0-xxxx' }, send);
+  const bots0 = last(h[0], 'space-ok').peers.filter((x) => x.bot);
+  check(bots0.length === 3 && bots0.every((b) => b.name.startsWith('🤖')), `один человек — 3 бота (${bots0.length})`);
+  await new Promise((r) => setTimeout(r, 350));
+  check(inbox.get(h[0].ws).some((m) => m.t === 'space-pos' && m.id < 0), 'боты летают: их позиции приходят');
+  spaceMsg(h[1], { t: 'space-in', bid: 'human-1-xxxx' }, send);
+  check(last(h[0], 'space-gone')?.id < 0 && last(h[1], 'space-ok').peers.filter((x) => x.bot).length === 2, 'вошёл второй — один бот улетел, ботов 2');
+  spaceMsg(h[2], { t: 'space-in', bid: 'human-2-xxxx' }, send);
+  spaceMsg(h[3], { t: 'space-in', bid: 'human-3-xxxx' }, send);
+  check(last(h[3], 'space-ok') && last(h[3], 'space-ok').peers.filter((x) => x.bot).length === 0, 'четверо людей — ботов нет, четвёртый вошёл');
+  spaceLeave(h[3], send); spaceLeave(h[2], send);
+  const n2 = last(h[0], 'space-peer');
+  check(n2 && n2.p.bot, 'вышел человек — прилетел бот');
+
+  // стройплощадки (п. 8.2)
+  const { EXAMPLES, encode } = await import('../src/race-design.js');
+  const { BUILD_PLOTS } = await import('../src/world-sim.js');
+  const mine = encode({ ...EXAMPLES[0], a: 7, b: 9 }), other = encode({ ...EXAMPLES[1], a: 3, b: 11 });
+  const [A, B] = h;
+  const r = () => { A.buildBucket = 6; B.buildBucket = 6; };
+  r(); spaceMsg(A, { t: 'space-found', plot: 0, code: mine }, send);
+  check(last(A, 'space-no')?.k === 'found', 'на участок каталога не строят');
+  r(); spaceMsg(A, { t: 'space-found', plot: BUILD_PLOTS[0], code: encode(EXAMPLES[0]) }, send);
+  check(last(A, 'space-no')?.why === 'Эта трасса уже висит в космосе', 'трассу, что уже висит из каталога, второй раз не поставить');
+  r(); spaceMsg(A, { t: 'space-found', plot: BUILD_PLOTS[0], code: mine }, send);
+  const bb = last(B, 'space-built');
+  check(bb && bb.plot === BUILD_PLOTS[0] && bb.code === mine && bb.until > Date.now() + 6.9 * 864e5, 'построил — видят все, срок 7 дней');
+  r(); spaceMsg(B, { t: 'space-found', plot: BUILD_PLOTS[0], code: other }, send);
+  check(last(B, 'space-no')?.why === 'Площадку только что заняли', 'занятую площадку не занять');
+  r(); spaceMsg(A, { t: 'space-found', plot: BUILD_PLOTS[1], code: mine }, send);
+  check(last(B, 'space-unbuilt')?.plot === BUILD_PLOTS[0] && last(B, 'space-built')?.plot === BUILD_PLOTS[1], 'вторая стройка — первая сносится (у игрока одна)');
+  const u0 = last(B, 'space-built').until;
+  r(); spaceMsg(B, { t: 'space-raced', code: mine }, send);
+  check(last(A, 'space-built').until >= u0, 'чужая гонка продлевает срок (не дальше 7 дней)');
+  r(); spaceMsg(B, { t: 'space-unbuild', plot: BUILD_PLOTS[1] }, send);
+  check(!inbox.get(A.ws).some((m) => m.t === 'space-unbuilt' && m.plot === BUILD_PLOTS[1]), 'чужую стройку не снести');
+  r(); spaceMsg(A, { t: 'space-unbuild', plot: BUILD_PLOTS[1] }, send);
+  check(last(B, 'space-unbuilt')?.why === 'own', 'свою — сносишь, все видят');
+  r(); spaceMsg(A, { t: 'space-found', plot: BUILD_PLOTS[2], code: mine }, send);
+  spaceLeave(A, send); spaceLeave(B, send);
+  await new Promise((r2) => setTimeout(r2, 2600));
+  const sv2 = JSON.parse(fs.readFileSync(path.join(dir, 'space.json'), 'utf8'));
+  check(sv2.built.length === 1 && sv2.built[0].plot === BUILD_PLOTS[2], 'стройки сохраняются');
+}
 console.log(fails ? `\n${fails} проверок не прошло` : '\nвсё в порядке');
 process.exit(fails ? 1 : 0);

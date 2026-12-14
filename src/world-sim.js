@@ -61,18 +61,25 @@ export const PLOT_POS = (() => {
 })();
 /** Расстояние от точки до ближайшего участка. */
 export const plotGap = (p) => Math.min(...PLOT_POS.map((q) => len([q[0] - p[0], q[1] - p[1], q[2] - p[2]])));
+/* Стройплощадки (docs/GAMEDESIGN-SPACE.md, п. 8.2): каждый второй участок, начиная со второго от спавна, — под трассы,
+   построенные игроками; остальные 12 — под трассы каталога. Участки отсортированы по удалению, поэтому площадки
+   разбросаны и близко, и далеко. */
+export const BUILD_PLOTS = [1, 3, 5, 7, 9, 11, 13, 15];
+export const CATALOG_PLOTS = Array.from({ length: PLOTS }, (_, i) => i).filter((i) => !BUILD_PLOTS.includes(i));
 /* Старые имена: слоты — это участки. */
 export const SLOT_POS = PLOT_POS;
 export const SLOTS = PLOTS;
 export const WORLD_MAX = PLOTS;
 
 /** Какая трасса на каком участке: Map id → номер участка. Свои — в ближайшие к спавну, остальные — PLOTS свежих. */
-export function plotsOf(ids, first = []) {
+export function plotsOf(ids, first = [], allowed = null) {
   const taken = new Set(), out = new Map();
+  if (allowed) for (let n = 0; n < SLOTS; n++) if (!allowed.includes(n)) taken.add(n);   // чужие участки — заняты
   const mine = [...new Set(first.map(String))];
   const rest = [...new Set([...ids].map(String))].filter((x) => !mine.includes(x)).slice(0, Math.max(0, WORLD_MAX - mine.length));
   let near = 0;
   for (const id of mine) {                                         // свои — в ближайшие свободные участки
+    while (near < SLOTS && taken.has(near)) near++;
     if (near >= SLOTS) break;
     taken.add(near); out.set(id, near++);
   }

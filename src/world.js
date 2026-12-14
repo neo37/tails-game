@@ -9,14 +9,15 @@ import { Joystick } from './runner.js';
 import { me as myProfile, apiBase, Net } from './net.js';
 import { makeShip, addFlames } from './ships.js';
 import { parseKit } from './shop.js';
-import { decode, trackName, DIFFS, EXAMPLES, encode, myRaces } from './race-design.js';
+import { decode, trackName, DIFFS, EXAMPLES, encode, myRaces, analyze } from './race-design.js';
 import { TUBE_R } from './race-sim.js';
-import { FLY, WORLD_R, GATE_R, layout, newPilot, stepPilot, nearest, len, dot, norm, cross, PORTAL_POS, PORTAL_R, portalHit, teleport, teleportPrice } from './world-sim.js';
+import { FLY, WORLD_R, GATE_R, layout, newPilot, stepPilot, nearest, len, dot, norm, cross, PORTAL_POS, PORTAL_R, portalHit, teleport, teleportPrice, CATALOG_PLOTS, BUILD_PLOTS, PLOT_POS } from './world-sim.js';
 import { points } from './points.js';
 import { materials, CLOUD_POS, CHUNK_LIST, CHUNKS, MAGNET_R, CLOUD_R, MATS } from './materials.js';
 import { audio } from './audio.js';
 import { quests, COMBO_GAP, COMBO_BONUS, CHEST } from './quests.js';
-import { placeStations, hitAny, CRASH_V, SPACE_CRASH, SHIP_HIT_R, CELL as TCELL } from './station.js';
+import { placeStations, stationOf, hitAny, CRASH_V, SPACE_CRASH, SHIP_HIT_R, CELL as TCELL } from './station.js';
+import { parts, partsOf, buildPlan, partName, CRAFT } from './parts.js';
 import { CANVAS } from './block-art.js';
 import { BLOCKS } from './race-design.js';
 import { fracture, DENSITY } from './debris.js';
@@ -66,17 +67,15 @@ async function catalog() {
 
 const mineCodes = myRaces.list().map((x) => x.code).filter((c) => decode(c));
 const tracks = await catalog();
-for (const c of mineCodes) if (!tracks.some((t) => t.code === c)) {
-  const design = decode(c);
-  tracks.push({ code: c, design, name: trackName(design), diff: design.d, mine: true });
-}
 for (const t of tracks) if (mineCodes.includes(t.code)) t.mine = true;
 
 const byCode0 = new Map(tracks.map((t) => [t.code, t]));
-/* трассы — станции из блоков на участках (src/station.js); вход в гонку — раструб у старта */
-const stations = placeStations(tracks.map((t) => t.code), mineCodes, (c) => (byCode0.get(c) || {}).design || decode(c));
+/* трассы каталога — станции из блоков на своих 12 участках (src/station.js); вход в гонку — раструб у старта.
+   Свои неопубликованные трассы сами в космос не попадают: их строят на стройплощадках (п. 8.2) — тогда у всех
+   пилотов станции стоят одинаково. Стройки приходят с сервера и добавляются на ходу (addStation). */
+const stations = placeStations(tracks.map((t) => t.code), [], (c) => (byCode0.get(c) || {}).design || decode(c), CATALOG_PLOTS);
 const gates = new Map([...stations].filter(([, st]) => st.gate).map(([id, st]) => [id, st.gate]));
-const byCode = new Map(tracks.map((t) => [t.code, t]));
+const byCode = byCode0;
 $('found').textContent = String(gates.size);
 $('load-bar').style.width = '40%';
 
@@ -147,7 +146,8 @@ for (const [d, c] of Object.entries(DIFF_COLOR)) {
 const mineRing = new THREE.MeshStandardMaterial({ color: 0x9cf6ff, emissive: 0x9cf6ff, emissiveIntensity: 1.1, roughness: 0.3 });
 const gateNodes = [];
 const _m4 = new THREE.Matrix4();
-for (const [code, g] of gates) {
+for (const [code, g] of gates) addGateNode(code, g);
+function addGateNode(code, g) {
   const t = byCode.get(code);
   const d = (t && DIFF_COLOR[t.diff]) ? t.diff : 'easy';
   const node = new THREE.Group();
@@ -170,7 +170,8 @@ const stationMesh = [];
   BLOCKS.forEach((b, t) => {
     const tex = new THREE.CanvasTexture(CANVAS[t]);
     tex.magFilter = THREE.NearestFilter; tex.minFilter = THREE.NearestFilter; tex.colorSpace = THREE.SRGBColorSpace;
-    const m = new THREE.InstancedMesh(geo, new THREE.MeshLambertMaterial({ map: tex, emissive: 0x223355, emissiveIntensity: 0.35 }), Math.max(1, count[t]));
+    // запас на стройки: 8 площадок по ≈ 150 блоков вида в худшем случае; не хватит — пересоздадим (growStationMesh)
+    const m = new THREE.InstancedMesh(geo, new THREE.MeshLambertMaterial({ map: tex, emissive: 0x223355, emissiveIntensity: 0.35 }), count[t] + 400);
     m.count = 0; m.frustumCulled = false;
     scene.add(m);
     stationMesh[t] = m;
@@ -209,7 +210,18 @@ function regrowStrips() {
   }
   if (changed) redrawStations();
 }
+function growStationMesh() {
+  const count = BLOCKS.map(() => 0);
+  for (const st of stations.values()) for (const t of st.cells.values()) count[t]++;
+  stationMesh.forEach((m, t) => {
+    if (count[t] <= m.instanceMatrix.count) return;
+    const n = new THREE.InstancedMesh(m.geometry, m.material, count[t] + 400);
+    n.count = 0; n.frustumCulled = false;
+    scene.remove(m); scene.add(n); stationMesh[t] = n;
+  });
+}
 function redrawStations() {
+  growStationMesh();
   stationMesh.forEach((m) => { m.count = 0; });
   for (const st of stations.values()) for (const [k, t] of st.cells) {
     if (stripGone.get(st.id)?.has(k)) continue;
@@ -384,9 +396,12 @@ const pilot = newPilot([0, 0, 0], [0, 0, 1]);
 const EXIT = 70;                                       // за горловиной теперь станция: вылетаем из раструба наружу
 let back = null;
 try { back = JSON.parse(sessionStorage.getItem('tg.world.back') || 'null'); sessionStorage.removeItem('tg.world.back'); } catch (e) { back = null; }
-if (back && (Date.now() - back.at > 10 * 60 * 1000 || !gates.has(back.code))) back = null;
+let backGate = null, backRaced = null;
+try { backGate = JSON.parse(sessionStorage.getItem('tg.world.gate') || 'null'); } catch (e) { backGate = null; }
+if (back && (Date.now() - back.at > 10 * 60 * 1000 || !(gates.has(back.code) || backGate?.code === back.code))) back = null;
 if (back) {
-  const g = gates.get(back.code);
+  const g = gates.get(back.code) || backGate.g;       // стройки приходят с сервера позже — раструб запомнили при влёте
+  backRaced = back.code;
   const q = newPilot([g.pos[0] - g.nose[0] * EXIT, g.pos[1] - g.nose[1] * EXIT, g.pos[2] - g.nose[2] * EXIT], g.nose.map((x) => -x));
   Object.assign(pilot, q, { v: FLY.vmax * 0.7 });
   pilot.vel = pilot.nose.map((x) => x * pilot.v);
@@ -409,13 +424,17 @@ function nameTag(text, color) {
   return sp;
 }
 /* названия станций — над каждой, видно издалека */
-for (const st of stations.values()) {
+const stationTags = new Map();                          // код → спрайт
+function addStationTag(st) {
   const t = byCode0.get(st.id);
-  const tag = nameTag(t ? `${t.mine ? '🛠 ' : ''}${t.name}` : 'Трасса', t && t.mine ? '#9cf6ff' : '#ffd84d');
+  const label = t ? `${t.built ? '🏗 ' : t.mine ? '🛠 ' : ''}${t.name}` : 'Трасса';
+  const tag = nameTag(label.slice(0, 26), t && (t.mine || t.built) ? '#9cf6ff' : '#ffd84d');
   tag.scale.multiplyScalar(7);
   tag.position.set((st.min[0] + st.max[0]) / 2, st.max[1] + 90, (st.min[2] + st.max[2]) / 2);
   scene.add(tag);
+  stationTags.set(st.id, tag);
 }
+for (const st of stations.values()) addStationTag(st);
 const crew = crewList.map((m, i) => {
   const body = makeShip(m.ship, m.color, m.color, parseKit(m.kit || ''));
   const fl = addFlames(body, m.color, parseKit(m.kit || ''));
@@ -529,6 +548,18 @@ async function joinSpace() {
     const now = Date.now();
     for (const [key, list] of m.strips || []) { const code = byTrackKey.get(key); if (code) stripGone.set(code, new Map(list.map(([k, ago]) => [k, now + STRIP_REGROW - ago]))); }
     redrawStations();
+    for (const n of [...builtAt.keys()]) if (!(m.built || []).some((b) => b.plot === n)) clearBuilt(n);
+    for (const b of m.built || []) if (BUILD_PLOTS.includes(b.plot)) setBuilt(b);
+    for (const r of m.refund || []) {
+      const back = refundParts(r.code, r.gone);
+      parts.addAll(back);
+      setTimeout(() => toast(`⏳ Срок твоей трассы кончился — детали вернулись в трюм: ${partsText(back)}`, 4200), 2500);
+    }
+    if (backRaced && builtAt.size) {                     // вернулся из гонки по чужой стройке — продлеваем её
+      const b = [...builtAt.values()].find((x) => x.code === backRaced);
+      if (b && b.o !== myTag) net.send({ t: 'space-raced', code: backRaced });
+      backRaced = null;
+    }
     redrawBlocks(); redrawLoot();
     if (peers.size) setTimeout(() => toast(`👥 В космосе с тобой: ${[...peers.values()].map((q) => q.m.name).join(', ')}`, 3000), 1800);
   });
@@ -538,7 +569,7 @@ async function joinSpace() {
     net.close(); net = null;
     showPilots();
   });
-  net.on('space-peer', (m) => { if (m.p && m.p.id !== net?.id) { addPeer(m.p); toast(`👋 В космос влетел ${m.p.name}`, 2000); } });
+  net.on('space-peer', (m) => { if (m.p && m.p.id !== net?.id) { addPeer(m.p); if (!m.p.bot) toast(`👋 В космос влетел ${m.p.name}`, 2000); } });
   net.on('space-gone', (m) => dropPeer(m.id));
   net.on('space-block', (m) => {
     if (!cellFromKey(m.k) || !BLOCK_TYPES[m.ty]) return;
@@ -573,13 +604,28 @@ async function joinSpace() {
     redrawStations();
     const b = BLOCKS[m.ty], t = byCode0.get(code);
     if (m.byTag === myTag && b) {
-      const got = STRIP_GIVES[b.id] || {};
-      materials.add(got); showMats(true); audio.sfx('pop'); quest('loot');
-      toast(`⛏ Разобрал «${b.name}» у трассы: +${fmtCost(got)}`, 1800);
+      parts.add(b.id); audio.sfx('pop'); quest('loot');
+      toast(`⛏ +🧩 ${b.name} в трюм (их у тебя ${parts.all()[b.id] || 0}) — из деталей строят свою трассу 🏗`, 2200);
     } else if (t && t.mine && now - (stripWarnAt.get(code) || 0) > 20000) {
       stripWarnAt.set(code, now);
       toast(`😱 ${m.byName} разбирает твою трассу «${t.name}»! Подлети и почини 🔧`, 3200);
     }
+  });
+  net.on('space-built', (m) => {
+    const was = builtAt.get(m.plot);
+    setBuilt(m);
+    if (m.o === myTag && !was) {
+      pending = null; audio.sfx('win');
+      toast('🏁 Твоя трасса стоит в космосе! Её видят все и могут в неё влететь. Срок — 7 дней, каждая чужая гонка продлевает', 4200);
+    } else if (!was) toast(`🏗 ${m.name} построил трассу в космосе`, 2400);
+  });
+  net.on('space-unbuilt', (m) => {
+    clearBuilt(m.plot);
+    if (m.o !== myTag) return;
+    const back = refundParts(m.code, m.gone);
+    parts.addAll(back);
+    if (m.why === 'expired') toast(`⏳ Срок твоей трассы кончился — детали вернулись в трюм: ${partsText(back)}`, 4200);
+    else if (m.why === 'own') toast(`🗑 Снесено, детали в трюме: ${partsText(back) || 'ничего не осталось'}`, 3000);
   });
   net.on('space-repaired', (m) => {
     const code = byTrackKey.get(m.key);
@@ -589,6 +635,12 @@ async function joinSpace() {
     if (m.byTag !== myTag && t && t.mine) toast(`🔧 ${m.byName} починил твою трассу «${t.name}»`, 2600);
   });
   net.on('space-no', (m) => {
+    if (m.k === 'found' && pending) {
+      parts.addAll(pending.use); materials.add(pending.craft); showMats(true);
+      pending = null;
+      toast(`🚧 ${m.why || 'Не получилось построить'}. Детали и материалы вернулись`, 3000);
+      return;
+    }
     if (m.k === 'put' && BLOCK_TYPES[m.ty]) { materials.add(BLOCK_TYPES[m.ty].cost); showMats(false); }
     toast(`🚫 ${m.why || 'Не получилось'}`, 1800);
   });
@@ -638,6 +690,140 @@ function builderId() {
 const MAT_ICON = Object.fromEntries(MATS.map((x) => [x.id, x.icon]));
 const fmtCost = (c) => Object.entries(c).map(([k, v]) => `${MAT_ICON[k]}${v}`).join(' ');
 let myTag = '';
+
+/* ── стройплощадки (docs/GAMEDESIGN-SPACE.md, п. 8.2): трасса из редактора целиком, если хватает деталей 🧩 ── */
+const SITE_R = 900;                                     // ближе этого к центру площадки — кнопка «🏗»
+const builtAt = new Map();                              // участок → { plot, code, o, name, until }
+const siteNodes = new Map();                            // участок → голограмма свободной площадки
+{
+  const box = new THREE.EdgesGeometry(new THREE.BoxGeometry(900, 500, 900));
+  const mat = new THREE.LineBasicMaterial({ color: 0x5fe3ff, transparent: true, opacity: 0.55 });
+  for (const n of BUILD_PLOTS) {
+    const g = new THREE.Group();
+    g.position.set(...PLOT_POS[n]);
+    g.add(new THREE.LineSegments(box, mat));
+    const tag = nameTag('🏗 Стройплощадка', '#9cf6ff');
+    tag.scale.multiplyScalar(7); tag.position.y = 330;
+    g.add(tag);
+    scene.add(g);
+    siteNodes.set(n, g);
+  }
+}
+function addStation(code, plot, info) {
+  if (stations.has(code)) return false;                 // такая трасса уже висит (из каталога)
+  const design = decode(code);
+  if (!design) return false;
+  const st = stationOf(code, design, plot);
+  stations.set(code, st);
+  byCode0.set(code, { code, design, name: trackName(design), diff: design.d, ...info });
+  byTrackKey.set(trackKey(code), code);
+  if (st.gate) { gates.set(code, st.gate); addGateNode(code, st.gate); }
+  addStationTag(st);
+  redrawStations();
+  $('found').textContent = String(gates.size);
+  return true;
+}
+function removeStation(code) {
+  const i = gateNodes.findIndex((g) => g.code === code);
+  if (i >= 0) { scene.remove(gateNodes[i].node); gateNodes.splice(i, 1); }
+  const tag = stationTags.get(code);
+  if (tag) { scene.remove(tag); stationTags.delete(code); }
+  stations.delete(code); gates.delete(code); byCode0.delete(code); stripGone.delete(code);
+  if (target === code) target = null;
+  redrawStations();
+  $('found').textContent = String(gates.size);
+}
+function setBuilt(b) {
+  const was = builtAt.get(b.plot);
+  if (was && was.code !== b.code) removeStation(was.code);
+  builtAt.set(b.plot, b);
+  if (!was || was.code !== b.code) addStation(b.code, b.plot, { built: true, mine: b.o === myTag, by: b.name, plot: b.plot });
+  siteNodes.get(b.plot).visible = false;
+}
+function clearBuilt(plot) {
+  const b = builtAt.get(plot);
+  if (!b) return;
+  builtAt.delete(plot);
+  removeStation(b.code);
+  siteNodes.get(plot).visible = true;
+}
+/** Сколько деталей вернуть за снесённую стройку: все, кроме снятых и ещё не отросших блоков. */
+function refundParts(code, gone) {
+  const d = decode(code);
+  if (!d) return {};
+  const back = partsOf(d), st = stations.get(code);
+  for (const k of gone || []) {
+    const [x, y, z] = k.split(',').map(Number), t = d.blocks.get(x + z * 64 + y * 64 * 64), id = BLOCKS[t]?.id;
+    if (back[id]) back[id]--;
+  }
+  return back;
+}
+const partsText = (list) => Object.entries(list).filter(([, n]) => n > 0).map(([id, n]) => `${partName(id)} ×${n}`).join(', ');
+let site = null;                                        // ближайшая площадка рядом: { plot, own } | null
+function siteUi() {
+  site = null;
+  if (spaceState === 'in') for (const n of BUILD_PLOTS) {
+    const c = PLOT_POS[n];
+    if (len([c[0] - pilot.p[0], c[1] - pilot.p[1], c[2] - pilot.p[2]]) > SITE_R + (builtAt.has(n) ? 500 : 0)) continue;
+    const b = builtAt.get(n);
+    if (b && b.o !== myTag) continue;                   // чужая стройка — только разбирать
+    site = { plot: n, own: !!b };
+    break;
+  }
+  const btn = $('btn-site');
+  btn.hidden = !site;
+  if (site) btn.textContent = site.own ? '🗑 Снести мою трассу' : '🏗 Построить трассу';
+}
+function openSite() {
+  if (!site) return;
+  if (site.own) {
+    const b = builtAt.get(site.plot);
+    if (b && confirm('Снести твою трассу? Детали вернутся в трюм (кроме уже унесённых).')) net?.send({ t: 'space-unbuild', plot: site.plot });
+    return;
+  }
+  const have = parts.all(), list = $('site-list');
+  $('site-have').textContent = parts.count() ? `В трюме: ${partsText(have)}` : 'Трюм пуст: ⛏ разбирай блоки чужих трасс — каждый станет деталью. Или докрафти всё из материалов.';
+  list.textContent = '';
+  const mine = myRaces.list().map((x) => ({ x, d: decode(x.code) })).filter((r) => r.d);
+  if (!mine.length) {
+    const p = document.createElement('p');
+    p.innerHTML = 'У тебя пока нет своих трасс. Нарисуй её в <a href="race-editor.html">🛠 Конструкторе трасс</a> — потом построишь здесь.';
+    list.append(p);
+  }
+  for (const { x, d } of mine) {
+    const plan = buildPlan(d, have), a = analyze(d), row = document.createElement('div');
+    row.className = 'site-row';
+    const enough = materials.has ? materials.has(plan.craft) : Object.entries(plan.craft).every(([k, v]) => (materials.get()[k] || 0) >= v);
+    const info = !a.ok ? `⚠ ${a.errors[0] || 'трасса не готова'}`
+      : plan.short ? `🧩 ${plan.total - plan.short} из ${plan.total} · докрафтить: ${fmtCost(plan.craft)}`
+        : `🧩 все ${plan.total} деталей есть`;
+    row.innerHTML = `<div><b></b><small></small></div><button type="button"></button>`;
+    row.querySelector('b').textContent = trackName(d);
+    row.querySelector('small').textContent = info;
+    const go = row.querySelector('button');
+    go.textContent = plan.short ? `Докрафтить и построить` : 'Построить';
+    go.disabled = !a.ok || (plan.short > 0 && !enough);
+    if (a.ok && plan.short && !enough) go.textContent = 'Не хватает';
+    go.addEventListener('click', () => found(x.code, d, plan));
+    list.append(row);
+  }
+  $('site').hidden = false;
+}
+let pending = null;                                     // отправленная стройка: что списали — вернуть при отказе
+function found(code, d, plan) {
+  if (!site || site.own || !net) return;
+  const use = {};
+  for (const [id, n] of Object.entries(plan.need)) use[id] = n - (plan.missing[id] || 0);
+  if (!materials.spend(plan.craft)) { toast(`Не хватает материалов: нужно ${fmtCost(plan.craft)}`, 2600); return; }
+  if (!parts.spend(use)) { materials.add(plan.craft); toast('Детали кончились — открой площадку снова', 2200); return; }
+  showMats(true);
+  pending = { plot: site.plot, use, craft: plan.craft };
+  net.send({ t: 'space-found', plot: site.plot, code });
+  $('site').hidden = true;
+  toast('🏗 Строим…', 1500);
+}
+$('btn-site').addEventListener('click', (e) => { e.stopPropagation(); openSite(); });
+$('site-close').addEventListener('click', () => { $('site').hidden = true; });
 const world = new Map();                               // 'i,j,k' → { t, o }
 const lootGone = new Set();                            // lootKey утащенных трофеев
 const blockGeo = new THREE.BoxGeometry(CELL * 0.96, CELL * 0.96, CELL * 0.96);
@@ -935,6 +1121,7 @@ function enterTrack(code) {
   toast(`Влетаем: ${t ? t.name : 'трасса'}!`);
   // скорость влёта в гонку пока не переносится: гонка начинается своим отсчётом
   if (net) net.send({ t: 'space-out' });
+  try { sessionStorage.setItem('tg.world.gate', JSON.stringify({ code, g: gates.get(code) })); } catch (e) { /* без памяти */ }
   setTimeout(() => { location.href = `race.html?code=${encodeURIComponent(code)}&from=world`; }, 420);
 }
 
@@ -1227,6 +1414,7 @@ addEventListener('resize', () => { if (mapOpen) drawBig(); });
 /* ── кадр ── */
 const _a = new THREE.Vector3(), _b = new THREE.Vector3(), _c = new THREE.Vector3(), _look = new THREE.Vector3();
 let last = performance.now(), t0 = 0, flown = 0, flyAt = 0;
+let siteAt = 0;
 function frame(now) {
   const dt = Math.min(0.05, (now - last) / 1000);
   last = now;
@@ -1250,6 +1438,7 @@ function frame(now) {
   stepPeers(dt);
   updateAim();
   if ((refillAt += dt) > 5) { refillAt = 0; refillClouds(); regrowStrips(); repairUi(); }
+  if ((siteAt += dt) > 0.5) { siteAt = 0; siteUi(); }
   if (!leaving && portalCool <= 0 && portalHit(p0, pilot.p) >= 0) {
     portalCool = 3;                                    // закрыл карту, не выбрав, — успеваешь вылететь из портала
     quest('portal');
