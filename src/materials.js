@@ -4,14 +4,14 @@
  * хранится на телефоне (localStorage), как ⭐. Облако, из которого брал, наполняется снова через CLOUD_REFILL.
  * Баланс — tools/materials-balance.mjs (вывод в docs/materials-balance.txt).
  */
-import { WORLD_R, len, hash32 } from './world-sim.js';
+import { WORLD_R, len, hash32, plotGap, PLOT_KEEP, PORTAL_POS, PORTAL_R } from './world-sim.js';
 
 export const MATS = [
   { id: 'iron', icon: '🔩', name: 'Железо' },
   { id: 'crystal', icon: '💎', name: 'Кристаллы' },
   { id: 'energy', icon: '⚡', name: 'Энергия' },
 ];
-export const CLOUDS = 64;                  // облаков хлама по всему миру (до соседнего ≈ 30 с полёта)
+export const CLOUDS = 90;                  // облаков хлама по всему миру (мир с 14.12.2026 больше — облаков тоже)
 export const CHUNKS = 24;                  // кусков в облаке
 export const CLOUD_R = 150;                // радиус облака: прицельный пролёт берёт ≈ 12 кусков из 24, небрежный ≈ 6
 export const MAGNET_R = 80;                // кусок ближе этого к кораблю притягивается и засчитывается
@@ -23,17 +23,15 @@ export const RACE_MATS_DAY = 10;
 export const PORTAL_ENERGY = 2;            // первый влёт в портал за день
 
 /* ── где облака ──
-   Решётка слотов трасс, сдвинутая на полшага по X и Z: до центра любой воронки ≥ 550, до портала ≥ 660,
-   а облако радиусом 200 не задевает ни воронку, ни трубку за ней. Из кандидатов жадно берём разнесённые. */
-const GX = 17, GY = 7, STEP = 1100;
+   Кандидаты на решётке по всему шару; облако держится дальше PLOT_KEEP от участков со станциями и в стороне от порталов.
+   Из кандидатов жадно берём разнесённые. */
 export const CLOUD_POS = (() => {
-  const cand = [];
-  for (let n = 0; n < GX * GY * GX; n++) {
-    const i = n % GX, j = Math.floor(n / (GX * GX)) % GY, k = Math.floor(n / GX) % GX;
-    const p = [(i - GX / 2) * STEP, (j - (GY - 1) / 2) * STEP * 1.2, (k - GX / 2) * STEP];
-    const d = len(p);
-    if (d > WORLD_R - 500 || d < 600) continue;
-    cand.push([hash32(`cloud:${n}`), p]);
+  const cand = [], STEP = 1000, n = Math.ceil(WORLD_R / STEP);
+  for (let i = -n; i <= n; i++) for (let j = -5; j <= 5; j++) for (let k = -n; k <= n; k++) {
+    const p = [i * STEP, j * STEP * 1.1, k * STEP], d = len(p);
+    if (d > WORLD_R - 500 || d < 600 || plotGap(p) < PLOT_KEEP + CLOUD_R + 100) continue;
+    if (PORTAL_POS.some((q) => len([q[0] - p[0], q[1] - p[1], q[2] - p[2]]) < PORTAL_R + CLOUD_R + 300)) continue;
+    cand.push([hash32(`cloud:${i}:${j}:${k}`), p]);
   }
   cand.sort((a, b) => a[0] - b[0]);
   const out = [];

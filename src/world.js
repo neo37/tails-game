@@ -15,6 +15,12 @@ import { FLY, WORLD_R, GATE_R, layout, newPilot, stepPilot, nearest, len, dot, n
 import { points } from './points.js';
 import { materials, CLOUD_POS, CHUNK_LIST, CHUNKS, MAGNET_R, CLOUD_R, MATS } from './materials.js';
 import { audio } from './audio.js';
+import { quests, COMBO_GAP, COMBO_BONUS, CHEST } from './quests.js';
+import { placeStations, hitAny, CRASH_V, SPACE_CRASH, SHIP_HIT_R, CELL as TCELL } from './station.js';
+import { CANVAS } from './block-art.js';
+import { BLOCKS } from './race-design.js';
+import { fracture, DENSITY } from './debris.js';
+import { SpaceDebris } from './space-debris.js';
 import { CELL, REACH, TAKE_R, BLOCK_TYPES, MAX_BLOCKS, LOOT_PER_TRACK, cellOf, centerOf, keyOfCell, cellFromKey, lootPos, lootOf, lootKey } from './build.js';
 
 const $ = (id) => document.getElementById(id);
@@ -66,7 +72,10 @@ for (const c of mineCodes) if (!tracks.some((t) => t.code === c)) {
 }
 for (const t of tracks) if (mineCodes.includes(t.code)) t.mine = true;
 
-const gates = layout(tracks.map((t) => t.code), mineCodes);
+const byCode0 = new Map(tracks.map((t) => [t.code, t]));
+/* трассы — станции из блоков на участках (src/station.js); вход в гонку — раструб у старта */
+const stations = placeStations(tracks.map((t) => t.code), mineCodes, (c) => (byCode0.get(c) || {}).design || decode(c));
+const gates = new Map([...stations].filter(([, st]) => st.gate).map(([id, st]) => [id, st.gate]));
 const byCode = new Map(tracks.map((t) => [t.code, t]));
 $('found').textContent = String(gates.size);
 $('load-bar').style.width = '40%';
@@ -127,12 +136,6 @@ scene.add(edgeNet);
 /* ── воронки старта ── */
 const DIFF_COLOR = { easy: 0x5cff7a, mid: 0xffd84d, hard: 0xff5c7a };
 const ringGeo = new THREE.TorusGeometry(GATE_R, 1.6, 8, 40);
-const taperGeo = new THREE.CylinderGeometry(TUBE_R, GATE_R, 70, 24, 1, true);
-taperGeo.rotateX(-Math.PI / 2);                     // ось по +Z: от горловины внутрь
-taperGeo.translate(0, 0, 35);
-const stubGeo = new THREE.CylinderGeometry(TUBE_R, TUBE_R, 220, 20, 1, true);
-stubGeo.rotateX(-Math.PI / 2);
-stubGeo.translate(0, 0, 70 + 110);
 const mats = {}, glows = {};
 for (const [d, c] of Object.entries(DIFF_COLOR)) {
   mats[d] = {
@@ -152,14 +155,39 @@ for (const [code, g] of gates) {
   _m4.makeBasis(new THREE.Vector3(...g.right), new THREE.Vector3(...g.up), new THREE.Vector3(...g.nose));
   node.quaternion.setFromRotationMatrix(_m4);
   node.add(new THREE.Mesh(ringGeo, t && t.mine ? mineRing : mats[d].ring));
-  node.add(new THREE.Mesh(taperGeo, mats[d].tube));
-  node.add(new THREE.Mesh(stubGeo, mats[d].tube));
   const glow = new THREE.Sprite(glows[d]);
   glow.scale.setScalar(150);
   node.add(glow);
   scene.add(node);
   gateNodes.push({ code, node, gate: g, ring: node.children[0] });
 }
+/* ── станции: блоки трасс в натуральную величину, по InstancedMesh на вид блока для всех станций сразу ── */
+const stationMesh = [];
+{
+  const geo = new THREE.BoxGeometry(TCELL, TCELL, TCELL);
+  const count = BLOCKS.map(() => 0);
+  for (const st of stations.values()) for (const t of st.cells.values()) count[t]++;
+  BLOCKS.forEach((b, t) => {
+    const tex = new THREE.CanvasTexture(CANVAS[t]);
+    tex.magFilter = THREE.NearestFilter; tex.minFilter = THREE.NearestFilter; tex.colorSpace = THREE.SRGBColorSpace;
+    const m = new THREE.InstancedMesh(geo, new THREE.MeshLambertMaterial({ map: tex, emissive: 0x223355, emissiveIntensity: 0.35 }), Math.max(1, count[t]));
+    m.count = 0; m.frustumCulled = false;
+    scene.add(m);
+    stationMesh[t] = m;
+  });
+}
+const _so = new THREE.Object3D();
+function redrawStations() {
+  stationMesh.forEach((m) => { m.count = 0; });
+  for (const st of stations.values()) for (const [k, t] of st.cells) {
+    const c = k.split(',').map(Number);
+    _so.position.set(st.origin[0] + c[0] * TCELL, st.origin[1] + c[1] * TCELL, st.origin[2] + c[2] * TCELL);
+    _so.updateMatrix();
+    stationMesh[t].setMatrixAt(stationMesh[t].count++, _so.matrix);
+  }
+  stationMesh.forEach((m) => { m.instanceMatrix.needsUpdate = true; });
+}
+redrawStations();
 /* ── порталы: бесплатный телепорт к любой трассе. Два кольца крест-накрест — видно с любой стороны ── */
 const portalMat = new THREE.MeshStandardMaterial({ color: 0xb36bff, emissive: 0xb36bff, emissiveIntensity: 1.2, roughness: 0.3 });
 const portalCore = new THREE.MeshBasicMaterial({ color: 0xd9b8ff, transparent: true, opacity: 0.18, depthWrite: false, side: THREE.DoubleSide });
@@ -236,20 +264,75 @@ function showMats(pulse) {
   matBox.innerHTML = MATS.map((x) => `<span>${x.icon}<b>${m[x.id]}</b></span>`).join('');
   if (pulse) { matBox.classList.remove('pulse'); void matBox.offsetWidth; matBox.classList.add('pulse'); }
 }
+/* ── задания дня и комбо (src/quests.js) ── */
+const questBox = $('quests');
+function showQuests() {
+  const list = quests.list(), n = list.filter((q) => q.done).length;
+  $('quest-n').textContent = `${n}/${list.length}`;
+  $('quest-chip').classList.toggle('all', n === list.length);
+  $('q-list').innerHTML = list.map((q) => `<div class="q${q.done ? ' done' : ''}"><i>${q.done ? '✅' : q.icon}</i>` +
+    `<div><span>${q.text}</span><em><s style="width:${Math.round((q.prog / q.n) * 100)}%"></s></em></div>` +
+    `<small>${q.done ? `+${q.pts}⭐` : q.n >= 1000 ? `${Math.floor(q.prog / 1000)}/${q.n / 1000}k` : `${q.prog}/${q.n}`}</small></div>`).join('');
+  $('q-chest').textContent = quests.chestTaken() ? '🎁 сундук открыт' : `🎁 за все: ${fmtMats(CHEST)}`;
+}
+const fmtMats = (m) => Object.entries(m).map(([k, v]) => `${MATS.find((x) => x.id === k).icon}${v}`).join(' ');
+let questLater = [];
+function quest(ev, amount = 1) {
+  const r = quests.bump(ev, amount);
+  if (!r.done.length && !r.chest) { if (!questBox.hidden) showQuests(); return; }
+  showQuests();
+  const chip = $('quest-chip');
+  chip.classList.remove('pulse'); void chip.offsetWidth; chip.classList.add('pulse');
+  // поздравления — по очереди, чтобы не перебивали друг друга и сообщения о материалах
+  for (const q of r.done) questLater.push(`✅ Задание выполнено: ${q.text}! +${q.pts} ⭐`);
+  if (r.chest) { questLater.push(`🎁 Все задания дня! Сундук: ${fmtMats(r.chest)}`); showMats(true); }
+  audio.sfx('win');
+  if (!quest.t) quest.t = setInterval(() => { const m = questLater.shift(); if (m) toast(m, 2800); else { clearInterval(quest.t); quest.t = 0; } }, 1500);
+}
+function toggleQuests(on = questBox.hidden) { questBox.hidden = !on; if (on) showQuests(); }
+$('quest-chip').addEventListener('click', (e) => { e.stopPropagation(); toggleQuests(); });
+questBox.addEventListener('click', () => toggleQuests(false));
+addEventListener('keydown', (e) => { if (e.code === 'KeyQ' && !mapOpen) toggleQuests(); });
+let combo = 0, comboT = 0, comboPaid = 0;
+const comboBox = $('combo');
+function comboStep(dt, got) {
+  comboT += dt;
+  if (got) {
+    combo = comboT <= COMBO_GAP ? combo + got : got;
+    if (combo === got) comboPaid = 0;
+    comboT = 0;
+    if (combo >= 3) {
+      comboBox.hidden = false;
+      $('combo-n').textContent = `×${combo}`;
+      comboBox.classList.remove('pop'); void comboBox.offsetWidth; comboBox.classList.add('pop');
+    }
+    for (let i = comboPaid; i < COMBO_BONUS.length; i++) {
+      if (combo < COMBO_BONUS[i].at) break;
+      comboPaid = i + 1;
+      materials.add(COMBO_BONUS[i].got); showMats(true); audio.sfx('combo', i + 3);
+      toast(`🔥 Комбо ×${COMBO_BONUS[i].at}! Бонус ${fmtMats(COMBO_BONUS[i].got)}`, 2200);
+    }
+    quest('combo', combo);
+  } else if (comboT > COMBO_GAP && !comboBox.hidden) comboBox.hidden = true;
+}
 let pickSound = 0;
 function collect(dt) {
   pickSound = Math.max(0, pickSound - dt);
   const reach = CLOUD_R + MAGNET_R + 10;
-  let got = 0;
+  let got = 0, crystals = 0;
   for (let c = 0; c < CLOUD_POS.length; c++) {
     const q = CLOUD_POS[c];
     if (Math.abs(q[0] - pilot.p[0]) > reach || Math.abs(q[1] - pilot.p[1]) > reach || Math.abs(q[2] - pilot.p[2]) > reach) continue;
     CHUNK_LIST[c].forEach((ch, i) => {
       const d = len([ch.pos[0] - pilot.p[0], ch.pos[1] - pilot.p[1], ch.pos[2] - pilot.p[2]]);
-      if (d < MAGNET_R && materials.pick(c, i)) { hideChunk(c, i); got++; }
+      const ty = d < MAGNET_R && materials.pick(c, i);
+      if (ty) { hideChunk(c, i); got++; if (ty === 'crystal') crystals++; }
     });
   }
+  comboStep(dt, got);
+  if (crystals) quest('crystal', crystals);
   if (got) {
+    quest('pick', got);
     showMats(true);
     if (pickSound <= 0) { audio.sfx('pop'); pickSound = 0.08; }
   }
@@ -265,13 +348,13 @@ scene.add(ship);
 const pilot = newPilot([0, 0, 0], [0, 0, 1]);
 
 /* ── возврат из гонки: выплёвывает из трубы трассы, с кем гонялся — вылетают рядом (race.js → sessionStorage) ── */
-const EXIT = 360;                                      // конец трубки за горловиной (70 + 220) и ещё немного
+const EXIT = 70;                                       // за горловиной теперь станция: вылетаем из раструба наружу
 let back = null;
 try { back = JSON.parse(sessionStorage.getItem('tg.world.back') || 'null'); sessionStorage.removeItem('tg.world.back'); } catch (e) { back = null; }
 if (back && (Date.now() - back.at > 10 * 60 * 1000 || !gates.has(back.code))) back = null;
 if (back) {
   const g = gates.get(back.code);
-  const q = newPilot([g.pos[0] + g.nose[0] * EXIT, g.pos[1] + g.nose[1] * EXIT, g.pos[2] + g.nose[2] * EXIT], g.nose);
+  const q = newPilot([g.pos[0] - g.nose[0] * EXIT, g.pos[1] - g.nose[1] * EXIT, g.pos[2] - g.nose[2] * EXIT], g.nose.map((x) => -x));
   Object.assign(pilot, q, { v: FLY.vmax * 0.7 });
   pilot.vel = pilot.nose.map((x) => x * pilot.v);
 }
@@ -291,6 +374,14 @@ function nameTag(text, color) {
   sp.scale.set(36, 9, 1);
   sp.position.y = 9;
   return sp;
+}
+/* названия станций — над каждой, видно издалека */
+for (const st of stations.values()) {
+  const t = byCode0.get(st.id);
+  const tag = nameTag(t ? `${t.mine ? '🛠 ' : ''}${t.name}` : 'Трасса', t && t.mine ? '#9cf6ff' : '#ffd84d');
+  tag.scale.multiplyScalar(7);
+  tag.position.set((st.min[0] + st.max[0]) / 2, st.max[1] + 90, (st.min[2] + st.max[2]) / 2);
+  scene.add(tag);
 }
 const crew = crewList.map((m, i) => {
   const body = makeShip(m.ship, m.color, m.color, parseKit(m.kit || ''));
@@ -322,7 +413,7 @@ function stepCrew(c, dt) {
     brake = dot(rel, pilot.nose) > c.lead + 30 && c.q.v > pilot.v * 0.8;      // убежал вперёд — придержать
     if (c.escort <= 0) c.think = 0;
   } else if (!c.goal || c.think <= 0 || len([c.goal[0] - c.q.p[0], c.goal[1] - c.q.p[1], c.goal[2] - c.q.p[2]]) < 260) {
-    const pool = crewRnd(c) < 0.5 ? CLOUD_POS : crewRnd(c) < 0.7 ? [...gates.values()].map((g) => g.pos) : PORTAL_POS;
+    const pool = crewRnd(c) < 0.5 ? CLOUD_POS : crewRnd(c) < 0.7 ? [...gates.values()].map((g) => g.pos.map((v, k) => v - g.nose[k] * 200)) : PORTAL_POS;
     const pick = pool[Math.floor(crewRnd(c) * pool.length)];
     c.goal = pick ? [pick[0] + 120, pick[1] + 60, pick[2]] : [0, 0, 0];      // мимо центра: в воронку и портал не влетают
     c.think = 25 + crewRnd(c) * 20;
@@ -332,6 +423,13 @@ function stepCrew(c, dt) {
   const ahead = dot(d, c.q.nose);
   const inp = { x: Math.max(-1, Math.min(1, dot(d, sr) * 2.5 + (ahead < 0 ? 1 : 0))), y: Math.max(-1, Math.min(1, dot(d, c.q.up) * 2.5)), brake };
   stepPilot(c.q, inp, NO_GATES, dt);
+  const h = hitAny(stations, c.q.p, SHIP_HIT_R);         // в станции попутчики не влетают: отскок и новая цель
+  if (h) {
+    for (let k = 0; k < 3; k++) c.q.p[k] += h.n[k] * (h.depth + 0.05);
+    const vn = dot(c.q.vel, h.n);
+    if (vn < 0) for (let k = 0; k < 3; k++) c.q.vel[k] -= h.n[k] * vn * 1.4;
+    c.think = 0; c.escort = 0;
+  }
   const bank = c.q.bank * 0.7, cb = Math.cos(bank), sb = Math.sin(bank);
   const right = [0, 1, 2].map((k) => c.q.right[k] * cb + c.q.up[k] * sb), up = cross(c.q.nose, right);
   c.body.position.set(...c.q.p);
@@ -409,7 +507,7 @@ async function joinSpace() {
     if (!cellFromKey(m.k) || !BLOCK_TYPES[m.ty]) return;
     world.set(m.k, { t: m.ty, o: m.o });
     redrawBlocks();
-    if (m.o === myTag) audio.sfx('build');
+    if (m.o === myTag) { audio.sfx('build'); quest('build'); }
   });
   net.on('space-unblock', (m) => {
     world.delete(m.k);
@@ -427,7 +525,7 @@ async function joinSpace() {
     redrawLoot();
     if (m.byTag === myTag) {
       const got = lootReward(m.key);
-      if (got) { materials.add(got); showMats(true); toast(`🏴‍☠️ Утащил трофей у трассы! +${fmtCost(got)}`, 2400); audio.sfx('pop'); }
+      if (got) { materials.add(got); showMats(true); toast(`🏴‍☠️ Утащил трофей у трассы! +${fmtCost(got)}`, 2400); audio.sfx('pop'); quest('loot'); }
     }
   });
   net.on('space-no', (m) => {
@@ -615,7 +713,22 @@ const bz = $('brake-zone');
 bz.addEventListener('pointerdown', (e) => { brakeTouch = true; bz.classList.add('on'); bz.setPointerCapture(e.pointerId); e.preventDefault(); });
 for (const ev of ['pointerup', 'pointercancel']) bz.addEventListener(ev, () => { brakeTouch = false; bz.classList.remove('on'); });
 
-const input = { x: 0, y: 0, brake: false };
+const input = { x: 0, y: 0, brake: false, boost: false };
+/* форсаж (п. 7.3): FLY.boostT секунд скорости ×FLY.boost, потом перезарядка FLY.boostCool */
+let boostT = 0, boostCool = 0;
+const boostBtn = $('btn-boost');
+function boost() {
+  if (boostCool > 0 || building) return;
+  boostT = FLY.boostT; boostCool = FLY.boostT + FLY.boostCool;
+  audio.sfx('combo', 4);
+}
+function stepBoost(dt) {
+  boostT = Math.max(0, boostT - dt); boostCool = Math.max(0, boostCool - dt);
+  boostBtn.classList.toggle('on', boostT > 0);
+  boostBtn.firstElementChild.style.height = boostT > 0 ? '0%' : `${Math.round((boostCool / FLY.boostCool) * 100)}%`;
+}
+boostBtn.addEventListener('click', (e) => { e.stopPropagation(); boost(); });
+addEventListener('keydown', (e) => { if (e.code === 'KeyE' && !mapOpen) boost(); });
 function readInput() {
   let x = 0, y = 0;
   if (keys.has('ArrowLeft') || keys.has('KeyA')) x -= 1;
@@ -625,7 +738,88 @@ function readInput() {
   if (joy.active) { x = joy.x; y = joy.y; }
   input.x = x; input.y = y;
   input.brake = brakeTouch || keys.has('Space') || keys.has('ShiftLeft') || building;   // в стройке корабль ползёт — удобно целиться
+  input.boost = boostT > 0 && !input.brake;
   return input;
+}
+
+/* ── столкновения, как в гонке (docs/GAMEDESIGN-SPACE.md, п. 7.2) ──
+   Станции твёрдые: быстрый удар — корабль рассыпается (осколки из fracture, как в гонке), 1,8 с он призрак,
+   скорость ×0,62 и выпадает 2 🔩; медленный — просто отскок. Корабли толкаются упругим ударом. */
+const debris = new SpaceDebris(scene);
+const shipFrags = fracture(ship, { pieces: 24, density: DENSITY.ship, skip: (m) => m.material.blending === THREE.AdditiveBlending });
+let ghostT = 0, bumpCool = 0;
+const drops = [];                                      // выпавшее при аварии: { mesh, p, until, n }
+const dropGeo = new THREE.DodecahedronGeometry(6, 0);
+const dropMat = new THREE.MeshStandardMaterial({ color: 0xffb34d, metalness: 0.6, roughness: 0.4, emissive: 0x5a3200 });
+function dropIron(at, n) {
+  const have = Math.min(n, materials.stock().iron);
+  if (have <= 0 || !materials.spend({ iron: have })) return 0;
+  for (let i = 0; i < have; i++) {
+    const mesh = new THREE.Mesh(dropGeo, dropMat);
+    const p = at.map((v) => v + (Math.random() - 0.5) * 24);
+    mesh.position.set(...p);
+    scene.add(mesh);
+    drops.push({ mesh, p, until: performance.now() + 60000, delay: 1.5 });
+  }
+  showMats(true);
+  return have;
+}
+function stepDrops(dt) {
+  const now = performance.now();
+  for (let i = drops.length - 1; i >= 0; i--) {
+    const d = drops[i];
+    d.delay -= dt;
+    d.mesh.rotation.x += dt * 1.3; d.mesh.rotation.y += dt * 0.9;
+    const near = len([d.p[0] - pilot.p[0], d.p[1] - pilot.p[1], d.p[2] - pilot.p[2]]) < MAGNET_R;
+    if (now > d.until || (near && d.delay <= 0)) {
+      if (now <= d.until) { materials.add({ iron: 1 }); showMats(true); audio.sfx('pop'); }
+      scene.remove(d.mesh); drops.splice(i, 1);
+    }
+  }
+}
+function crash(hitP, n, J) {
+  ghostT = SPACE_CRASH.ghost;
+  debris.burst(ship, shipFrags, { V: pilot.vel.map((x) => x * 0.4), hit: hitP, J, radial: 0.9 });
+  pilot.v *= SPACE_CRASH.keep;
+  const lost = dropIron(pilot.p.map((v, i) => v + n[i] * 20), SPACE_CRASH.drop);
+  audio.sfx('hit');
+  toast(lost ? `💥 Авария! Выпало ${lost} 🔩 — подбери` : '💥 Авария!', 1600);
+}
+/* отскок от грани: скорость отражается по нормали, нос отворачивает от стены */
+function bounce(n, depth) {
+  for (let i = 0; i < 3; i++) pilot.p[i] += n[i] * (depth + 0.05);
+  const vn = dot(pilot.vel, n);
+  if (vn < 0) for (let i = 0; i < 3; i++) pilot.vel[i] -= n[i] * vn * (1 + SPACE_CRASH.bounce);
+  const nn = dot(pilot.nose, n);
+  if (nn < 0) {
+    pilot.nose = norm(pilot.nose.map((v, i) => v - n[i] * nn * 1.6));
+    pilot.right = norm(cross(pilot.up, pilot.nose)); pilot.up = cross(pilot.nose, pilot.right);
+  }
+  return -vn;
+}
+function collide(dt) {
+  ghostT = Math.max(0, ghostT - dt); bumpCool = Math.max(0, bumpCool - dt);
+  const h = hitAny(stations, pilot.p, SHIP_HIT_R);
+  if (h) {
+    const hitP = pilot.p.map((v, i) => v - h.n[i] * SHIP_HIT_R);
+    const vn = bounce(h.n, h.depth);
+    if (vn > FLY.vmax * CRASH_V && ghostT <= 0) crash(hitP, h.n, h.n.map((x) => x * vn * 8));
+    else if (vn > 8 && bumpCool <= 0) { audio.sfx('pop'); bumpCool = 0.3; }
+  }
+  // корабль о корабль: попутчики (их двигаем тоже) и живые пилоты (двигаем только себя)
+  const others = [...crew.map((c) => ({ p: c.q.p, vel: c.q.vel, c })), ...[...peers.values()].filter((q) => q.shown && q.body.visible).map((q) => ({ p: q.shown, vel: q.n.map((x) => x * q.v) }))];
+  for (const o of others) {
+    const d = [pilot.p[0] - o.p[0], pilot.p[1] - o.p[1], pilot.p[2] - o.p[2]], l = len(d);
+    if (l > SHIP_HIT_R * 2.6 || l < 1e-3) continue;
+    const n = d.map((x) => x / l), rv = dot([0, 1, 2].map((i) => pilot.vel[i] - o.vel[i]), n);
+    bounce(n, SHIP_HIT_R * 2.6 - l);
+    if (o.c) for (let i = 0; i < 3; i++) { o.c.q.p[i] -= n[i] * 2; o.c.q.vel[i] += n[i] * rv * 0.6; }
+    if (-rv > FLY.vmax * CRASH_V && ghostT <= 0) crash(pilot.p.map((v, i) => v - n[i] * SHIP_HIT_R), n, n.map((x) => -rv * x * 6));
+    else if (bumpCool <= 0) { audio.sfx('pop'); bumpCool = 0.3; }
+  }
+  ship.visible = ghostT <= 0 || Math.floor(ghostT * 12) % 2 === 0;
+  debris.step(dt, camera);
+  stepDrops(dt);
 }
 
 /* ── влёт в трассу ── */
@@ -633,6 +827,7 @@ let leaving = false;
 function enterTrack(code) {
   if (leaving) return;
   leaving = true;
+  quest('enter');
   const t = byCode.get(code);
   toast(`Влетаем: ${t ? t.name : 'трасса'}!`);
   // скорость влёта в гонку пока не переносится: гонка начинается своим отсчётом
@@ -691,7 +886,7 @@ function hud(dt) {
 /* ── карта ──
    Вид сверху (мировой «верх» — ось Y). Мини-карта крутится вместе с кораблём: нос всегда вверх, радиус MINI_R.
    Большая карта — весь шар мира, север (+Z) вверх; нажатие на трассу делает её целью для стрелки. */
-const MINI_R = 1800;
+const MINI_R = 4000;                                   // мир больше, станции реже (п. 7.1)
 const DIFF_CSS = { easy: '#5cff7a', mid: '#ffd84d', hard: '#ff5c7a' };
 const MINE_CSS = '#9cf6ff';
 const dotColor = (t) => (t && t.mine ? MINE_CSS : DIFF_CSS[t && t.diff] || DIFF_CSS.easy);
@@ -928,7 +1123,7 @@ addEventListener('resize', () => { if (mapOpen) drawBig(); });
 
 /* ── кадр ── */
 const _a = new THREE.Vector3(), _b = new THREE.Vector3(), _c = new THREE.Vector3(), _look = new THREE.Vector3();
-let last = performance.now(), t0 = 0;
+let last = performance.now(), t0 = 0, flown = 0, flyAt = 0;
 function frame(now) {
   const dt = Math.min(0.05, (now - last) / 1000);
   last = now;
@@ -942,6 +1137,11 @@ function frame(now) {
     else if (e === 'wrap') { flash(); toast('🔄 Пролетел край — ты с другой стороны космоса!', 2400); }
   }
 
+  collide(dt);
+  stepBoost(dt);
+  const step = len([pilot.p[0] - p0[0], pilot.p[1] - p0[1], pilot.p[2] - p0[2]]);
+  if (step < 400) flown += step;                       // перелёт через край и телепорт не считаем
+  if ((flyAt += dt) > 2 && flown >= 1) { quest('fly', Math.floor(flown)); flown -= Math.floor(flown); flyAt = 0; }
   collect(dt);
   for (const c of crew) stepCrew(c, dt);
   stepPeers(dt);
@@ -949,6 +1149,7 @@ function frame(now) {
   if ((refillAt += dt) > 5) { refillAt = 0; refillClouds(); }
   if (!leaving && portalCool <= 0 && portalHit(p0, pilot.p) >= 0) {
     portalCool = 3;                                    // закрыл карту, не выбрав, — успеваешь вылететь из портала
+    quest('portal');
     if (isPortal(target)) target = null;
     const e = materials.portalReward();
     if (e) { showMats(true); setTimeout(() => toast(`⚡ +${e} энергии — первый портал за сегодня`, 2400), 300); }
@@ -1005,9 +1206,10 @@ addEventListener('resize', resize);
 resize();
 
 // ?debug — доступ к пилоту и трассам: так проверяют влёт, не подлетая к кольцу руками
-if (qs.has('debug')) window.__world = { pilot, gates, tracks, byCode, FLY, openMap, closeMap, jumpTo, PORTAL_POS, crew, peers, world, lootList, lootGone, setBuilding, putBlock, takeBlock, get aimTake() { return aimTake; }, get net() { return net; }, get spaceState() { return spaceState; }, get target() { return target; } };
+if (qs.has('debug')) window.__world = { pilot, gates, stations, boost, debris, drops, get ghostT() { return ghostT; }, tracks, byCode, FLY, openMap, closeMap, jumpTo, PORTAL_POS, crew, peers, world, lootList, lootGone, setBuilding, putBlock, takeBlock, get aimTake() { return aimTake; }, get net() { return net; }, get spaceState() { return spaceState; }, get target() { return target; } };
 
 showMats(false);
+showQuests();
 showPilots();
 joinSpace();
 $('load-bar').style.width = '100%';
@@ -1015,4 +1217,5 @@ $('loading').classList.add('done');
 setTimeout(() => { $('loading').hidden = true; }, 500);
 if (back) toast(crew.length ? `🚀 Вылетели из трассы! С тобой летят: ${crew.map((c) => c.m.name).join(', ')}` : '🚀 Вылетели из трассы обратно в космос!', 3600);
 else toast(gates.size > 1 ? `В космосе ${gates.size} трасс. Лети к ближайшему кольцу!` : 'Лети к кольцу — это старт трассы!', 3400);
+if (!quests.doneCount()) setTimeout(() => toast(`📋 Задания дня: ${quests.list().map((q) => q.icon).join(' ')} — нажми 📋`, 3200), 3800);
 requestAnimationFrame(frame);

@@ -90,6 +90,14 @@ export const points = {
     store(s);
     return MATH_PTS;
   },
+  /** Награда за задание дня в космосе (src/quests.js): сами задания ограничены — три в день. */
+  bonus(n) {
+    if (!(n > 0)) return 0;
+    const s = load();
+    s.balance += n; s.earned += n;
+    store(s);
+    return n;
+  },
   mathToday: () => (load().math || {})[new Date().toISOString().slice(0, 10)] || 0,
   /** Потратить баллы (ИИ-трасса). false — не хватает. */
   spend(n) {

@@ -24,12 +24,18 @@
   <div class="stat" id="found-box">🛰 <b id="found">0</b> трасс</div>
   <div class="stat" id="mats"></div>
   <div class="stat" id="pilots" hidden>👥 1/4</div>
+  <button class="stat" id="quest-chip" type="button" title="Задания дня (Q)">📋 <b id="quest-n">0/3</b></button>
   <div class="grow"></div>
   <div class="stat small" id="clock">0:00</div>
 </div>
 <div id="speed"><b id="speed-num">0</b><div id="speed-bar"><i id="speed-fill"></i></div></div>
 
 <div id="toast"></div>
+<div id="combo" hidden>🔥 <b id="combo-n">×0</b></div>
+<div id="quests" hidden>
+  <div class="q-head"><b>📋 Задания дня</b><span id="q-chest"></span></div>
+  <div id="q-list"></div>
+</div>
 
 <div id="near-card" hidden>
   <i id="near-arrow">➤</i>
@@ -51,6 +57,7 @@
 <div id="enter-chip" hidden>🟢 Лети в кольцо — это старт!</div>
 
 <button id="btn-build" type="button" title="Строить (B)">🧱</button>
+<button id="btn-boost" type="button" title="Форсаж (E)">⚡<i></i></button>
 <div id="build-bar" hidden>
   <div class="bb-types" id="bb-types"></div>
   <div class="bb-acts">

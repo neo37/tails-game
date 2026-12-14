@@ -181,3 +181,74 @@ body.building #speed, body.building #brake-zone, body.building #near-card { disp
 .bb-acts #bb-take { background: linear-gradient(180deg, #ff9a6b, #d0452a); }
 .bb-acts #bb-close { background: #06192bd9; border: 2px solid #ffffff44; padding: 10px 14px; }
 @media (max-width: 520px) { .bb-types button { min-width: 54px; padding: 4px 6px; } .bb-acts button { padding: 9px 12px; font-size: 14px; } }
+
+/* Задания дня (src/quests.js): значок в шапке, панель под ней, комбо над скоростью. */
+#quest-chip { cursor: pointer; font: inherit; color: inherit; border: inherit; pointer-events: auto; }
+#quest-chip.all b { color: #8ff09a; }
+#quest-chip.pulse { animation: mats-pulse 0.5s ease-out; }
+#quests {
+  position: fixed;
+  top: calc(58px + env(safe-area-inset-top));
+  left: calc(10px + env(safe-area-inset-left));
+  width: min(340px, calc(100vw - 20px));
+  padding: 12px 14px;
+  border-radius: 18px;
+  border: 2px solid #ffffff33;
+  background: #06192bf0;
+  color: #fff;
+  font: 700 14px var(--font);
+  z-index: 8;
+  box-shadow: 0 10px 30px #0009;
+}
+#quests[hidden] { display: none; }
+#quests .q-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; margin-bottom: 8px; }
+#quests .q-head b { font-size: 16px; }
+#quests .q-head span { font-size: 12px; color: #ffd84d; }
+#quests .q { display: grid; grid-template-columns: 28px 1fr auto; align-items: center; gap: 8px; padding: 7px 0; border-top: 1px solid #ffffff1a; }
+#quests .q i { font-style: normal; font-size: 20px; text-align: center; }
+#quests .q span { display: block; line-height: 1.2; }
+#quests .q em { display: block; height: 6px; margin-top: 5px; border-radius: 6px; background: #ffffff1f; overflow: hidden; }
+#quests .q em s { display: block; height: 100%; background: #ffd84d; text-decoration: none; }
+#quests .q small { font-size: 13px; color: #cfe0ea; font-variant-numeric: tabular-nums; }
+#quests .q.done span { color: #8ff09a; }
+#quests .q.done em s { background: #8ff09a; }
+
+#combo {
+  position: fixed;
+  left: 50%;
+  bottom: calc(150px + env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  padding: 6px 16px;
+  border-radius: 999px;
+  background: #ff6f91;
+  color: #fff;
+  font: 900 22px var(--font);
+  box-shadow: 0 6px 20px #0008;
+  pointer-events: none;
+  z-index: 6;
+}
+#combo[hidden] { display: none; }
+#combo.pop { animation: combo-pop 0.25s ease-out; }
+@keyframes combo-pop { from { transform: translateX(-50%) scale(1.35); } to { transform: translateX(-50%) scale(1); } }
+/* узкий экран: шапке не хватает места — счётчик трасс и часы прячем, задания и материалы важнее */
+@media (max-width: 520px) { #found-box, #clock { display: none; } #race-hud .stat { padding: 5px 9px; } }
+
+/* форсаж: над кнопкой стройки; кольцо-заливка показывает перезарядку */
+#btn-boost {
+  position: fixed;
+  right: calc(14px + env(safe-area-inset-right));
+  bottom: calc(172px + env(safe-area-inset-bottom));
+  z-index: 6;
+  width: 62px; height: 62px;
+  border-radius: 50%;
+  border: 3px solid #fff;
+  background: radial-gradient(circle at 40% 35%, #9ff6ff, #2a7bd8);
+  font-size: 28px;
+  box-shadow: 0 6px 18px #0008;
+  cursor: pointer;
+  touch-action: manipulation;
+  overflow: hidden;
+}
+#btn-boost i { position: absolute; left: 0; right: 0; bottom: 0; height: 0; background: #04051acc; pointer-events: none; }
+#btn-boost.on { background: radial-gradient(circle at 40% 35%, #fff59a, #ff8a1c); animation: enter-pulse 0.25s ease-in-out infinite alternate; }
+body.building #btn-boost { display: none; }

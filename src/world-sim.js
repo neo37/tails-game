@@ -8,11 +8,12 @@
  * Трассы стоят в мире по слотам из хеша своего кода (layout): каталог у всех один — и мир у всех один,
  * синхронизировать нечего. Влетел в воронку старта — дальше считает race-sim.js.
  */
-export const WORLD_R = 9300;              // радиус шара мира (край замкнут: перелетаешь на другую сторону)
+export const WORLD_R = 11000;              // радиус шара мира (край замкнут: перелетаешь на другую сторону)
 export const SHIP_R = 1.6;
 export const GATE_R = 26;                 // воронка старта шире трубы: малышу нужно попасть
 export const FLY = {
-  vmax: 120, accel: 0.5,                  // разгон: доля оставшейся до максимума скорости в секунду
+  vmax: 150, accel: 0.5,
+  boost: 1.8, boostT: 3, boostCool: 8,     // форсаж: 3 с скорости ×1,8, перезарядка 8 с (мир больше — лететь дольше)                  // разгон: доля оставшейся до максимума скорости в секунду
   brake: 70, vmin: 14,                    // до соседней трассы ≈ 9 с: медленнее — скучно лететь
   turn: 1.25,                             // рад/с рысканья и тангажа на полном отклонении
   slip: 3.4,                              // как быстро скорость догоняет нос (меньше — сильнее проносит)
@@ -34,28 +35,71 @@ export function rot(v, k, th) {
   return [v[0] * c + x[0] * s + k[0] * d, v[1] * c + x[1] * s + k[1] * d, v[2] * c + x[2] * s + k[2] * d];
 }
 
-/* ── расстановка трасс по миру ── */
-const GX = 17, GY = 7, STEP = 1100;       // решётка слотов 17 × 7 × 17, между центрами 1100 (≈ 9 с полёта)
-export const SPAWN_GAP = 360;             // ближе этого к спавну трассы не ставим: иначе влетишь в старт сразу
-/** Слоты внутри шара мира, по возрастанию удалённости от спавна: место для трассы есть всегда, пока их хватает. */
-export const SLOT_POS = (() => {
-  const all = [];
-  for (let n = 0; n < GX * GY * GX; n++) {
-    const i = n % GX, j = Math.floor(n / (GX * GX)) % GY, k = Math.floor(n / GX) % GX;
-    const p = [(i - (GX - 1) / 2) * STEP, (j - (GY - 1) / 2) * STEP * 1.2, (k - (GX - 1) / 2) * STEP];
-    const d = len(p);
-    if (d > WORLD_R - 400 || d < SPAWN_GAP) continue;
-    all.push(p);
+/* ── участки: где стоят трассы-станции (src/station.js) ──
+   Трасс в мире немного (PLOTS), зато каждая — настоящая станция из блоков до ≈1800 ед. в поперечнике.
+   Участки на постоянных местах, разнесены жадно из кандидатов в порядке хеша. */
+export const PLOTS = 20;
+export const PLOT_KEEP = 1400;             // радиус станции с запасом: облака и порталы держатся дальше
+export const PLOT_SPAWN = 1700;            // ближайший участок не ближе этого к спавну
+export const SPAWN_GAP = PLOT_SPAWN;
+export const PLOT_POS = (() => {
+  const cand = [], STEP = 900, n = Math.ceil(WORLD_R / STEP);
+  for (let i = -n; i <= n; i++) for (let j = -4; j <= 4; j++) for (let k = -n; k <= n; k++) {
+    const p = [i * STEP, j * STEP * 1.1, k * STEP], d = len(p);
+    if (d > WORLD_R - PLOT_KEEP - 300 || d < PLOT_SPAWN) continue;
+    cand.push([hash32(`plot:${i}:${j}:${k}`), p]);
   }
-  return all.sort((a, b) => len(a) - len(b));
+  cand.sort((a, b) => a[0] - b[0]);
+  const far = (out, p, gap) => out.every((q) => len([q[0] - p[0], q[1] - p[1], q[2] - p[2]]) >= gap);
+  // первый участок — у спавна: первую трассу видно сразу
+  const out = [cand.map(([, p]) => p).find((p) => len(p) < PLOT_SPAWN + 700)];
+  for (const gap of [7000, 6200, 5500, 4800, 4200, 3600, 3000]) {
+    for (const [, p] of cand) { if (out.length >= PLOTS) break; if (far(out, p, gap)) out.push(p); }
+    if (out.length >= PLOTS) break;
+  }
+  return out.sort((a, b) => len(a) - len(b));
 })();
-export const SLOTS = SLOT_POS.length;
-/**
- * Сколько чужих трасс в мире. Меньше трети слотов — чтобы цепочки занятых слотов были короткими:
- * тогда новая трасса почти никогда не сдвигает уже стоящие, и ребёнок находит свою там, где оставил.
- * Остальной каталог — в списке (races.html); в мире видны самые свежие.
- */
-export const WORLD_MAX = 120;
+/** Расстояние от точки до ближайшего участка. */
+export const plotGap = (p) => Math.min(...PLOT_POS.map((q) => len([q[0] - p[0], q[1] - p[1], q[2] - p[2]])));
+/* Старые имена: слоты — это участки. */
+export const SLOT_POS = PLOT_POS;
+export const SLOTS = PLOTS;
+export const WORLD_MAX = PLOTS;
+
+/** Какая трасса на каком участке: Map id → номер участка. Свои — в ближайшие к спавну, остальные — PLOTS свежих. */
+export function plotsOf(ids, first = []) {
+  const taken = new Set(), out = new Map();
+  const mine = [...new Set(first.map(String))];
+  const rest = [...new Set([...ids].map(String))].filter((x) => !mine.includes(x)).slice(0, Math.max(0, WORLD_MAX - mine.length));
+  let near = 0;
+  for (const id of mine) {                                         // свои — в ближайшие свободные участки
+    if (near >= SLOTS) break;
+    taken.add(near); out.set(id, near++);
+  }
+  // участков мало и все заняты: место зависит от набора трасс, а не от порядка каталога. Трассы по хешу
+  // по очереди берут лучший свободный участок из своего списка предпочтений (тоже из хеша) — новая сдвигает немногих
+  for (const id of rest.sort((x, y) => hash32(x) - hash32(y))) {
+    const pref = Array.from({ length: SLOTS }, (_, n) => n).sort((x, y) => hash32(`${id}#${x}`) - hash32(`${id}#${y}`));
+    const n = pref.find((k) => !taken.has(k));
+    if (n === undefined) break;                                    // участков больше нет
+    taken.add(n); out.set(id, n);
+  }
+  return out;
+}
+/** Без станций (тесты, баланс): воронка в центре участка, направление из хеша. Станции считает src/station.js. */
+export function layout(ids, first = []) {
+  return new Map([...plotsOf(ids, first)].map(([id, n]) => [id, placeAt(id, n)]));
+}
+
+/** Воронка трассы id в слоте n: направление горловины тоже из хеша, поэтому мир выглядит живым. */
+function placeAt(id, n) {
+  const h = hash32(id);
+  const a = (((h >>> 8) & 0xff) / 0x100) * Math.PI * 2;            // куда смотрит горловина
+  const tilt = ((((h >>> 20) & 0xff) / 0x100) - 0.5) * 0.5;        // наклон горловины, ±0.25 рад
+  const nose = norm([Math.sin(a) * Math.cos(tilt), Math.sin(tilt), Math.cos(a) * Math.cos(tilt)]);
+  return gateOf(SLOT_POS[n], nose, GATE_R);
+}
+
 export function hash32(s) {
   let h = 2166136261;
   for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619) >>> 0;
@@ -70,37 +114,6 @@ export function hash32(s) {
  * first — свои трассы: им слоты у спавна, чтобы ребёнок сразу нашёл своё.
  * Трасс больше, чем слотов, — лишние остаются только в списке (races.html); сколько встало, видно по out.size.
  */
-export function layout(ids, first = []) {
-  const taken = new Set(), out = new Map();
-  const mine = [...new Set(first.map(String))];
-  const rest = [...new Set([...ids].map(String))].filter((x) => !mine.includes(x)).slice(0, WORLD_MAX);
-  let near = 0;
-  for (const id of mine) {                                         // свои — в ближайшие свободные слоты
-    while (near < SLOTS && taken.has(near)) near++;
-    if (near >= SLOTS) break;
-    taken.add(near);
-    out.set(id, placeAt(id, near));
-  }
-  for (const id of rest) {
-    const h = hash32(id);
-    let n = h % SLOTS, g = 0;
-    while (g < SLOTS && taken.has(n)) { n = (n + 1) % SLOTS; g++; }
-    if (g >= SLOTS) break;                                         // слотов больше нет
-    taken.add(n);
-    out.set(id, placeAt(id, n));
-  }
-  return out;
-}
-
-/** Воронка трассы id в слоте n: направление горловины тоже из хеша, поэтому мир выглядит живым. */
-function placeAt(id, n) {
-  const h = hash32(id);
-  const a = (((h >>> 8) & 0xff) / 0x100) * Math.PI * 2;            // куда смотрит горловина
-  const tilt = ((((h >>> 20) & 0xff) / 0x100) - 0.5) * 0.5;        // наклон горловины, ±0.25 рад
-  const nose = norm([Math.sin(a) * Math.cos(tilt), Math.sin(tilt), Math.cos(a) * Math.cos(tilt)]);
-  return gateOf(SLOT_POS[n], nose, GATE_R);
-}
-
 /** Воронка: точка, направление внутрь трубы и оси сечения. */
 export function gateOf(pos, nose, r = GATE_R) {
   const n = norm(nose);
@@ -124,11 +137,13 @@ export function stepPilot(q, input, gates, dt) {
   const ev = [];
   const steerX = Math.max(-1, Math.min(1, input.x || 0)), steerY = Math.max(-1, Math.min(1, input.y || 0));
   if (input.brake) q.v = Math.max(FLY.vmin, q.v - FLY.brake * dt);
-  else q.v += (FLY.vmax - q.v) * FLY.accel * dt + (q.v < FLY.vmax * 0.1 ? 8 * dt : 0);
+  else if (input.boost) q.v += (FLY.vmax * FLY.boost - q.v) * Math.min(1, FLY.accel * 4 * dt);   // форсаж: разгон резкий
+  else q.v += (FLY.vmax - q.v) * FLY.accel * (q.v > FLY.vmax ? 2 : 1) * dt + (q.v < FLY.vmax * 0.1 ? 8 * dt : 0);
 
   // рысканье вокруг своего верха, тангаж вокруг своего правого
   if (steerX) { const th = -steerX * FLY.turn * dt; q.nose = rot(q.nose, q.up, th); q.right = rot(q.right, q.up, th); }
-  if (steerY) { const th = steerY * FLY.turn * dt; q.nose = rot(q.nose, q.right, th); q.up = rot(q.up, q.right, th); }
+  // джойстик вверх — нос вверх, как в гонке (не как штурвал самолёта: детям так понятнее)
+  if (steerY) { const th = -steerY * FLY.turn * dt; q.nose = rot(q.nose, q.right, th); q.up = rot(q.up, q.right, th); }
   // базис держим ортонормированным, иначе за минуту полёта он расползётся
   q.nose = norm(q.nose);
   q.right = norm(cross(q.up, q.nose));
@@ -202,22 +217,20 @@ export function nearest(q, gates) {
 
 /* ── телепорты ──
    Порталы — бесплатные: влетел в портал, выбрал на карте любую трассу, и тебя переносит к её старту.
-   Стоят между слотами трасс (решётка слотов, сдвинутая на полшага), поэтому никогда не встают в чью-то воронку.
+   Стоят вдали от участков со станциями (plotGap), поэтому никогда не встают в чью-то трассу.
    Места — из постоянного зерна, а не из каталога: у всех одни и те же порталы, сколько бы трасс ни добавилось.
    Платный телепорт — с большой карты к выбранной трассе, цена от расстояния (teleportPrice).
    Баланс — tools/teleport-balance.mjs (вывод в docs/teleport-balance.txt). */
 export const PORTALS = 24;                 // ≈ 25 с до ближайшего портала в среднем, втрое быстрее полёта к случайной трассе (баланс)
 export const PORTAL_R = 45;                // шар срабатывания: в портал попадаешь с любой стороны
 export const TP_BACK = 240;                // телепорт ставит корабль на столько единиц перед горловиной, носом в неё
-export const TP_STEP = 3000, TP_MIN = 2, TP_MAX = 6;   // 1 ⭐ за каждые 3000 ед. пути, от 2 до 6 ⭐
+export const TP_STEP = 3600, TP_MIN = 2, TP_MAX = 6;   // 1 ⭐ за каждые 3600 ед. пути (мир с 14.12 больше), от 2 до 6 ⭐
 export const PORTAL_POS = (() => {
-  const cand = [];
-  for (let n = 0; n < GX * GY * GX; n++) {
-    const i = n % GX, j = Math.floor(n / (GX * GX)) % GY, k = Math.floor(n / GX) % GX;
-    const p = [(i - GX / 2) * STEP, (j - GY / 2 + 0.5) * STEP * 1.2 + STEP * 0.6, (k - GX / 2) * STEP];
-    const d = len(p);
-    if (d > WORLD_R - 600 || d < 900) continue;
-    cand.push([hash32(`portal:${n}`), p]);
+  const cand = [], STEP = 1000, n = Math.ceil(WORLD_R / STEP);
+  for (let i = -n; i <= n; i++) for (let j = -5; j <= 5; j++) for (let k = -n; k <= n; k++) {
+    const p = [i * STEP + 500, j * STEP + 300, k * STEP + 500], d = len(p);
+    if (d > WORLD_R - 600 || d < 900 || plotGap(p) < PLOT_KEEP + PORTAL_R + 200) continue;
+    cand.push([hash32(`portal:${i}:${j}:${k}`), p]);
   }
   // жадно: из кандидатов в порядке хеша берём только те, что далеко от уже выбранных, — порталы расходятся по всему миру
   cand.sort((a, b) => a[0] - b[0]);

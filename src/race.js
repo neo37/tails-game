@@ -21,6 +21,7 @@ import { parseKit, kitString, itemById } from './shop.js';
 import { points } from './points.js';
 import { upgradeStats } from './upgrades.js';
 import { replays } from './replays.js';
+import { quests } from './quests.js';
 import { materials, fmtMats } from './materials.js';
 
 const $ = (id) => document.getElementById(id);
@@ -957,6 +958,11 @@ function showFinish() {
   const place = finished.findIndex((f) => f.id === myId) + 1;
   if (!replay && place > 0) { const got = points.raceReward(place); if (got) setTimeout(() => toast(`⭐ +${got} за гонку — трать в мастерской корабля`, 2600), 900); }
   if (!replay && place > 0) { const m = materials.raceReward(place); if (m) setTimeout(() => toast(`Материалы за гонку: ${fmtMats(m)}`, 2600), 3600); }
+  if (FROM_WORLD && !replay && place > 0 && place <= 3) {
+    const q = quests.bump('podium');
+    // возврат в космос через 6 с — успеваем показать одно сообщение
+    if (q.done.length) setTimeout(() => toast(`✅ Задание дня выполнено! +${q.done[0].pts} ⭐${q.chest ? ` · 🎁 ${fmtMats(q.chest)}` : ''}`, 2400), 5200);
+  }
   if (FROM_WORLD) worldReturn(place);
   if (RALLY) { rallyStep(place); return; }
   const stars = place === 1 ? 3 : place === 2 ? 2 : 1;

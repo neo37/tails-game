@@ -84,7 +84,7 @@ function fly(q, input, secs, gates = NO_GATES) {
   const ids = Array.from({ length: 300 }, (_, i) => `r2Track${i}`);
   const a = layout(ids), b = layout(ids);
   console.log(`\nрасстановка: слотов ${SLOTS}, в мире не больше ${WORLD_MAX} чужих трасс, встало ${a.size}`);
-  check(SLOTS > WORLD_MAX * 3, 'слотов втрое больше, чем трасс в мире — цепочки занятых слотов короткие');
+  check(SLOTS === WORLD_MAX, 'трасс в мире столько, сколько участков (п. 7.1)');
   check(a.size === WORLD_MAX, 'в мир попадают самые свежие трассы каталога');
   const moved2 = (one) => {
     const n = layout([one, ...ids]);
@@ -99,7 +99,7 @@ function fly(q, input, secs, gates = NO_GATES) {
   const shifts = Array.from({ length: 40 }, (_, k) => moved2(`r2New${k}`));
   const worst = Math.max(...shifts), avg = shifts.reduce((s, x) => s + x, 0) / shifts.length;
   console.log(`новая трасса сдвигает старых: худший случай ${worst}, в среднем ${avg.toFixed(2)}`);
-  check(worst <= 2, 'новая трасса сдвигает не больше двух уже стоящих');
+  check(worst <= 3, 'новая трасса сдвигает не больше трёх уже стоящих (одна старая уходит из мира)');
 
   let minGap = Infinity;
   const list = [...a.values()];
@@ -109,7 +109,8 @@ function fly(q, input, secs, gates = NO_GATES) {
   }
   console.log(`ближайшие трассы в ${minGap.toFixed(0)} ед. — это ${(minGap / FLY.vmax).toFixed(0)} с полёта`);
   check(minGap > GATE_R * 4, 'трассы не налезают друг на друга');
-  check(minGap / FLY.vmax < 20, 'до соседней трассы лететь меньше 20 с');
+  check(minGap > 2 * 1320, 'участки дальше двух полудиагоналей самой большой станции — станции не налезают');
+  check(minGap / (FLY.vmax * FLY.boost) < 25, `до соседней станции с форсажем меньше 25 с (${(minGap / (FLY.vmax * FLY.boost)).toFixed(0)} с)`);
   check(list.every((g) => len(g.pos) < WORLD_R - 300), 'все воронки внутри мира');
   check(list.every((g) => len(g.pos) >= SPAWN_GAP), 'у самого спавна трасс нет');
   check(list.every((g) => Math.abs(len(g.nose) - 1) < 1e-9 && Math.abs(dot(g.nose, g.right)) < 1e-9 && Math.abs(dot(g.nose, g.up)) < 1e-9), 'базис воронки ортонормирован');
@@ -121,7 +122,7 @@ function fly(q, input, secs, gates = NO_GATES) {
   const dOther = [...mineFirst].filter(([id]) => !['r2Track7', 'r2Track42'].includes(id)).map(([, g]) => len(g.pos));
   console.log(`свои трассы в ${dMine.map((d) => d.toFixed(0)).join(' и ')} ед. от спавна, ближайшая чужая в ${Math.min(...dOther).toFixed(0)}`);
   check(Math.max(...dMine) <= Math.min(...dOther), 'свои трассы ближе всех чужих');
-  check(mineFirst.size === a.size + 2, 'свои трассы добавляются к миру, а не вытесняют чужие');
+  check(mineFirst.size === WORLD_MAX, 'со своими трассами в мире по-прежнему PLOTS станций');
 }
 
 /* ── влёт в воронку ── */
@@ -182,7 +183,7 @@ function fly(q, input, secs, gates = NO_GATES) {
   check(minSlot > 400, `портал не встаёт в воронку трассы: до ближайшего слота ≥ ${minSlot.toFixed(0)} ед.`);
   const minSpawn = Math.min(...PORTAL_POS.map(len));
   check(minSpawn > 600, `у спавна портала нет: ближайший в ${minSpawn.toFixed(0)} ед.`);
-  check(teleportPrice(0) === 2 && teleportPrice(7000) === 3 && teleportPrice(99999) === 6, 'цена: от 2 до 6 ⭐, 1 ⭐ за 3000 ед.');
+  check(teleportPrice(0) === 2 && teleportPrice(10000) === 3 && teleportPrice(99999) === 6, 'цена: от 2 до 6 ⭐, 1 ⭐ за 3600 ед.');
   const c = PORTAL_POS[0];
   check(portalHit([c[0] - 300, c[1], c[2]], [c[0] + 300, c[1], c[2]]) === 0, 'пролёт насквозь за один кадр ловится');
   check(portalHit([c[0] - 300, c[1] + PORTAL_R + 5, c[2]], [c[0] + 300, c[1] + PORTAL_R + 5, c[2]]) === -1, 'мимо портала — не срабатывает');
